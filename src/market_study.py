@@ -31,7 +31,7 @@ class MarketConfig:
     adj_close_csv: Path
     turnover_csv: Path
     local_rate_csv: Path         # step-schedule ("effective_date,policy_rate_pct") OR daily rate CSV
-    local_rate_is_step: bool     # True for ECB/BOJ/CBRT schedule, False for daily ^IRX CSV
+    local_rate_is_step: bool     # True for ECB/BOJ schedule, False for daily ^IRX CSV
     usd_rate_csv: Path           # daily ^IRX CSV
     fx_local_per_usd_csv: Path | None = None  # None if local_ccy == "USD"
     base_cost_bps: float = 5.0
@@ -103,6 +103,90 @@ def _causal_blended_vol(ret_series: pd.Series, floor_vol: float = 0.10) -> pd.Se
     v21 = ret_series.rolling(21, min_periods=21).std(ddof=1) * np.sqrt(252.0)
     v63 = ret_series.rolling(63, min_periods=63).std(ddof=1) * np.sqrt(252.0)
     return (0.55 * v21 + 0.45 * v63).clip(lower=floor_vol)
+
+
+def extract_yf_ticker_df(raw: pd.DataFrame, ticker: str | None) -> pd.DataFrame | None:
+    """Safely extract a single ticker OHLCV frame from yf.download output (MultiIndex or flat)."""
+    if raw is None or raw.empty or ticker is None:
+        return None
+    if isinstance(raw.columns, pd.MultiIndex):
+        if ticker in raw.columns.get_level_values(0):
+            return raw[ticker].copy()
+        if ticker in raw.columns.get_level_values(1):
+            return raw.xs(ticker, axis=1, level=1).copy()
+        return None
+    return raw.copy() if "Close" in raw.columns else None
+
+
+def align_scores_by_decision_origin(
+    scores_1d: np.ndarray,
+    asset_index: pd.DatetimeIndex,
+    target_us_dates: pd.DatetimeIndex,
+    full_us_index: pd.DatetimeIndex,
+) -> pd.Series:
+    """
+    Map cached HHT scores (length M, covering target bars `asset_index[-M:]`) back to their
+    true decision-origin timestamps `asset_index[len(asset_index) - M - 1 : len(asset_index) - 1]`,
+    then look up the latest origin `<= prev_us_date` for each US return `(prev_us_date -> target_us_date]`.
+    Eliminates cross-calendar holiday lookahead when a foreign exchange (e.g. Tokyo) trades on a US holiday.
+    """
+    m = len(scores_1d)
+    start_pos = len(asset_index) - m
+    if start_pos < 1:
+        raise ValueError(f"Insufficient asset_index length {len(asset_index)} for {m} scores.")
+    origin_dates = asset_index[start_pos - 1 : len(asset_index) - 1]
+    by_origin = pd.Series(np.asarray(scores_1d, dtype=np.float64), index=origin_dates)
+
+    us_pos = full_us_index.get_indexer(target_us_dates)
+    if np.any(us_pos < 1):
+        raise ValueError("All target_us_dates must have a preceding bar in full_us_index.")
+    prev_us_dates = full_us_index[us_pos - 1]
+    aligned = (
+        by_origin.reindex(origin_dates.union(prev_us_dates))
+        .ffill()
+        .reindex(prev_us_dates)
+        .fillna(0.0)
+        .values
+    )
+    return pd.Series(aligned, index=target_us_dates, dtype=np.float64)
+
+
+def simulate_cash_etf_portfolio(
+    legs: list[tuple[pd.Series, pd.Series, float]],
+    r_cash: pd.Series,
+    cost_bps: float = 5.0,
+) -> tuple[pd.Series, float, float]:
+    """
+    Strictly causal cash-account ETF portfolio simulator (`$1,000` unlevered/2x-ETF rules):
+      - `legs`: list of `(w_cap_i, r_asset_i, etf_leverage_L_i)` where `w_cap_i` is fraction
+        of portfolio capital allocated to ETF `i` and `L_i` is the ETF's daily leverage (`1.0` or `2.0`).
+      - Enforces `w_cap_i >= 0` and `sum_i w_cap_i <= 1.0` (zero margin borrowing).
+      - Uninvested capital `1 - sum_i w_cap_i` earns `r_cash` (SGOV / 13w T-Bills).
+      - Returns `(daily_net_returns, avg_capital_deployed_pct, avg_notional_exposure_pct)`.
+    """
+    idx = r_cash.index
+    tot_cap = pd.Series(0.0, index=idx, dtype=np.float64)
+    tot_ex = pd.Series(0.0, index=idx, dtype=np.float64)
+    tot_turn = pd.Series(0.0, index=idx, dtype=np.float64)
+    tot_notional = pd.Series(0.0, index=idx, dtype=np.float64)
+
+    for w_cap_raw, r_asset_raw, lev in legs:
+        w_cap = w_cap_raw.reindex(idx).fillna(0.0).astype(np.float64)
+        r_asset = r_asset_raw.reindex(idx).fillna(0.0).astype(np.float64)
+        if bool((w_cap < -1e-9).any()):
+            raise ValueError(f"Negative ETF capital weight encountered: min={float(w_cap.min()):.6f}")
+        w_cap = w_cap.clip(lower=0.0)
+        tot_cap = tot_cap + w_cap
+        w_notional = float(lev) * w_cap
+        tot_notional = tot_notional + w_notional
+        tot_ex = tot_ex + w_notional * (r_asset - r_cash)
+        tot_turn = tot_turn + (w_notional - w_notional.shift(1).fillna(0.0)).abs()
+
+    if bool((tot_cap > 1.0 + 1e-7).any()):
+        raise ValueError(f"Total capital allocation exceeded 100%: max={float(tot_cap.max()):.6f}")
+
+    r_port = r_cash + tot_ex - tot_turn * (cost_bps / 1e4)
+    return r_port, float(tot_cap.mean() * 100.0), float(tot_notional.mean() * 100.0)
 
 
 def _plot_fig1_spectral(

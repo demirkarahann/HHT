@@ -1,4 +1,4 @@
-"""HHT Financial Time Series Analysis & Trend-Alignment Strategy for BIST 100."""
+"""Multi-Market Hilbert-Huang Transform (HHT) Trend-Alignment & Cash-Sweep Portfolio Framework."""
 
 import os
 from pathlib import Path

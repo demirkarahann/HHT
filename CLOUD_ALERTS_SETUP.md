@@ -1,20 +1,17 @@
 # Automated Nightly HHT Phone & Email Alerts (PC Off, `$0/month`)
 
-Your repository now includes everything needed for **GitHub Actions** to wake up every weekday at **`23:30` Turkey Time (`20:30 UTC`)**, fetch live Yahoo Finance closes for **S&P 500** and **Nikkei 225**, compute the HHT model in **~15 seconds (`--index-only`)**, and send the `$1,000` trading sheet straight to your **Telegram** and/or **Email**.
+Your repository includes everything needed for **GitHub Actions** to wake up every weekday at **`23:30` Turkey Time (`20:30 UTC`)**, fetch live Yahoo Finance closes for **S&P 500 (`SSO`)**, **Nikkei 225 (`EZJ`)**, and the **Gold (`GLD`) Cash-Sweep Overlay** (`Option A+` / `Option A-SMA`), compute the HHT signals in **~15 seconds (`--index-only`)**, and send your `$1,000` trading sheet straight to **Telegram** and/or **Email**.
 
 ---
 
-## Step 1 — Push Your Folder to a **Private** GitHub Repository
+## Step 1 — Push Your Repository to **Private** GitHub
 
-1. Go to [GitHub New Repository](https://github.com/new), name it **`HHT`**, select **Private**, and click **Create repository** (do not add a README/gitignore since they already exist).
-2. Open **PowerShell** inside `c:\Users\adkar\Documents\proje\HHT` and run:
+1. Create a **Private** repo named **`HHT`** on GitHub if you haven't already.
+2. In PowerShell inside `c:\Users\adkar\Documents\proje\HHT`:
    ```powershell
-   git init
-   git add .
-   git commit -m "Initial HHT live trading & cloud alerts setup"
-   git branch -M main
-   git remote add origin https://github.com/<YOUR_USERNAME>/HHT.git
-   git push -u origin main
+   git add -A
+   git commit -m "Release v.1.1"
+   git push origin main --tags
    ```
 
 ---
@@ -53,7 +50,7 @@ You can set up **Telegram**, **Email**, or **both**.
 
 1. Go to the **Actions** tab in your GitHub repo.
 2. Click **Daily HHT Trading Alerts** on the left → **Run workflow** → **Run workflow** button.
-3. Wait ~45 seconds — you will receive today's formatted **Daily HHT Trading Sheet** directly on Telegram and/or Email!
+3. Wait ~45 seconds — you will receive today's formatted **Daily HHT Trading Sheet** (including **`Option A+`** Gold `VolMgr 15%` Cash-Sweep, **`Option A-SMA`**, and **`Option A`–`E`**) directly on Telegram and/or Email!
 
 From then on, GitHub runs automatically every **Monday–Friday at `23:30` Turkey Time (`20:30 UTC`)** with your PC turned completely off. *(Note: GitHub scheduled crons occasionally experience 5–15 minute queuing delays at top-of-hour/half-hour marks.)*
 
@@ -61,10 +58,10 @@ From then on, GitHub runs automatically every **Monday–Friday at `23:30` Turke
 
 ## Testing Locally on Your PC Anytime
 
-You can also run the fast index-only mode or preview alerts locally inside `c:\Users\adkar\Documents\proje\HHT`:
+You can run the fast index-only mode or preview alerts locally inside `c:\Users\adkar\Documents\proje\HHT`:
 
 ```powershell
-# Fast index-only live run (for ETF trading):
+# Fast index-only live run (S&P 500 + Nikkei 225 + Gold GLD Cash-Sweep):
 .\.venv\Scripts\python.exe scripts\live_daily_signals.py --index-only --capital 1000
 
 # Preview the exact Telegram & Email alert text locally without sending:

@@ -15,8 +15,9 @@ def compute_performance_stats(
     daily_simple_returns: pd.Series,
     weights_df: pd.DataFrame | None = None,
     name: str = "Strategy",
+    rf_daily: pd.Series | float = 0.0,
 ) -> dict:
-    """Compute comprehensive annualized portfolio return, risk, drawdown, and turnover metrics."""
+    """Compute annualized portfolio return, excess risk-adjusted Sharpe/Sortino, drawdown, and turnover metrics."""
     r = daily_simple_returns.dropna()
     n = len(r)
     if n == 0:
@@ -26,13 +27,16 @@ def compute_performance_stats(
     total_return = float(equity.iloc[-1] - 1.0)
     cagr = float(equity.iloc[-1] ** (TRADING_DAYS_PER_YEAR / n) - 1.0) if equity.iloc[-1] > 0 else -1.0
 
+    rf_al = rf_daily.reindex(r.index).fillna(0.0) if isinstance(rf_daily, pd.Series) else float(rf_daily)
+    excess = r - rf_al
     ann_vol = float(r.std(ddof=1) * np.sqrt(TRADING_DAYS_PER_YEAR))
-    mean_ann = float(r.mean() * TRADING_DAYS_PER_YEAR)
-    sharpe = mean_ann / ann_vol if ann_vol > 1e-10 else 0.0
+    ex_vol = float(excess.std(ddof=1) * np.sqrt(TRADING_DAYS_PER_YEAR))
+    ex_mean_ann = float(excess.mean() * TRADING_DAYS_PER_YEAR)
+    sharpe = ex_mean_ann / ex_vol if ex_vol > 1e-10 else 0.0
 
-    downside = r[r < 0]
+    downside = excess[excess < 0]
     down_vol = float(np.sqrt(np.mean(downside ** 2)) * np.sqrt(TRADING_DAYS_PER_YEAR)) if len(downside) > 0 else 0.0
-    sortino = mean_ann / down_vol if down_vol > 1e-10 else 0.0
+    sortino = ex_mean_ann / down_vol if down_vol > 1e-10 else 0.0
 
     running_max = equity.cummax()
     drawdown = equity / running_max - 1.0

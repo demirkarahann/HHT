@@ -238,7 +238,7 @@ def ceemd_decompose(
     L = len(x_arr)
     rng = np.random.default_rng(seed)
 
-    # Calibrate noise std against detrended signal std to handle strong BIST trends
+    # Calibrate noise std against detrended signal std to handle strong secular log-price trends
     t_norm = np.linspace(0.0, 1.0, L)
     slope, intercept = np.polyfit(t_norm, x_arr, 1)
     detrended_std = float(np.std(x_arr - (slope * t_norm + intercept)))

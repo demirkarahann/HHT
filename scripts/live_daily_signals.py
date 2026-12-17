@@ -21,7 +21,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sys
@@ -141,7 +141,11 @@ def _deterministic_window_seed(ticker: str, dt: pd.Timestamp) -> int:
 
 
 def _load_historical_duty_cycle(spec: LiveMarketSpec, default: float = 0.36) -> float:
-    """Load exact 5-year causal H=10 duty cycle from cached study scores when available."""
+    """
+    Load exact 5-year causal H=10 duty cycle from cached study scores when available.
+    Entered only via sqrt(duty_ref) and bounded to [0.30, 0.65] alongside the 2.0x ETF cap
+    (2.5x futures cap) so aging static caches cannot distort live sizing.
+    """
     cache_dir = ROOT / "data" / spec.slug / "cache"
     candidates = [
         cache_dir / f"{spec.slug}_5y_direct_scores.npz",
@@ -155,10 +159,53 @@ def _load_historical_duty_cycle(spec: LiveMarketSpec, default: float = 0.36) -> 
                 if spec.index_ticker in cols:
                     sc = ld["hht10"][:, cols.index(spec.index_ticker)]
                     sig10 = pd.Series((sc > 0.0).astype(float)).rolling(10, min_periods=1).mean()
-                    return float(np.clip(sig10.mean(), 0.30, 1.0))
+                    return float(np.clip(sig10.mean(), 0.30, 0.65))
             except Exception:
                 pass
     return default
+
+
+def _intraday_bar_status(
+    slug: str,
+    latest_date_str: str,
+    data_source: str,
+    utc_now: datetime | None = None,
+) -> str | None:
+    """Flag when Yahoo Finance's latest bar reflects a still-open intraday exchange session."""
+    if not data_source.startswith("LIVE"):
+        return None
+    now_u = utc_now or datetime.now(timezone.utc)
+    if slug == "sp500" and latest_date_str == str(now_u.date()):
+        if now_u.hour < 19:
+            return "EARLY INTRADAY BAR (US session still open — re-run near 23:30 TR / 15:30 ET close before trading)"
+        if now_u.hour < 21:
+            return "LIVE PRE-CLOSE BAR (near US market close)"
+    elif slug == "nikkei225":
+        jst = now_u + timedelta(hours=9)
+        if latest_date_str == str(jst.date()) and (jst.hour, jst.minute) < (15, 30):
+            return "INTRADAY BAR (Tokyo session still open — closes 15:30 JST / 09:30 TR)"
+    elif slug == "dax40" and latest_date_str == str(now_u.date()) and (now_u.hour, now_u.minute) < (16, 35):
+        return "INTRADAY BAR (Frankfurt XETRA session may still be open)"
+    return None
+
+
+def _compute_pooled_queue_weights(sp_s: pd.Series, nk_s: pd.Series) -> tuple[float, float, float, float]:
+    """
+    Align S&P 500 and Nikkei 225 active-signal series on their sorted union calendar
+    so a newly closed Tokyo Day-T signal is never truncated before NYSE opens on Day T.
+    Returns (q_sp_now, q_sp_prev, q_nk_now, q_nk_prev).
+    """
+    union_idx = sp_s.index.union(nk_s.index).sort_values()
+    sp_al = sp_s.reindex(union_idx).ffill().fillna(0.0).values
+    nk_al = nk_s.reindex(union_idx).ffill().fillna(0.0).values
+    q_sp = np.where((sp_al > 0) & (nk_al > 0), 0.5, np.where(sp_al > 0, 1.0, 0.0))
+    q_nk = np.where((sp_al > 0) & (nk_al > 0), 0.5, np.where(nk_al > 0, 1.0, 0.0))
+    return (
+        float(np.mean(q_sp[-10:])),
+        float(np.mean(q_sp[-11:-1])),
+        float(np.mean(q_nk[-10:])),
+        float(np.mean(q_nk[-11:-1])),
+    )
 
 
 def _extract_ticker_df(raw: pd.DataFrame, ticker: str | None) -> pd.DataFrame | None:
@@ -244,6 +291,125 @@ def _fetch_market_panel(spec: LiveMarketSpec, offline: bool, index_only: bool = 
     return adj_df, turn_df, fx_rate, f"LOCAL CSV ({spec.local_adj_csv.name})"
 
 
+def _compute_gold_overlay_metrics(gld_s: pd.Series) -> dict:
+    """
+    Compute strictly causal today (`now`, up to `iloc[-1]`) and yesterday (`prev`, up to `iloc[-2]`)
+    GLD cash-sweep sizing fractions for VolMgr 15% (1x cap) and SMA-200 [H=20] (1x).
+    """
+    s = gld_s.dropna()
+    s = s[s > 0].sort_index()
+    s = s[~s.index.duplicated(keep="last")]
+    if len(s) < 225:
+        raise ValueError(f"Need >= 225 GLD bars for 200-day SMA + 20-day tranches, got {len(s)}")
+
+    rets = s.pct_change()
+    v21 = rets.rolling(21, min_periods=21).std(ddof=1) * np.sqrt(252.0)
+    v63 = rets.rolling(63, min_periods=63).std(ddof=1) * np.sqrt(252.0)
+    cvol = (0.55 * v21 + 0.45 * v63).clip(lower=0.10)
+    vol_now = float(cvol.iloc[-1])
+    vol_prev = float(cvol.iloc[-2])
+
+    vm15_now = float(np.clip(0.15 / vol_now, 0.0, 1.0))
+    vm15_prev = float(np.clip(0.15 / vol_prev, 0.0, 1.0))
+
+    log_g = np.log(s)
+    sma200_line = log_g.rolling(200, min_periods=200).mean()
+    sma200_on = (log_g > sma200_line).astype(float)
+    sma20_now = float(sma200_on.iloc[-20:].mean())
+    sma20_prev = float(sma200_on.iloc[-21:-1].mean())
+    above_sma200_now = bool(log_g.iloc[-1] > sma200_line.iloc[-1])
+    sma200_px_now = float(np.exp(sma200_line.iloc[-1]))
+
+    return {
+        "latest_date": str(pd.Timestamp(s.index[-1]).date()),
+        "close": round(float(s.iloc[-1]), 2),
+        "day_ret_pct": round(float(rets.iloc[-1] * 100.0), 2) if pd.notna(rets.iloc[-1]) else 0.0,
+        "causal_vol_pct": round(vol_now * 100.0, 1),
+        "vm15_now": vm15_now,
+        "vm15_prev": vm15_prev,
+        "sma20_now": sma20_now,
+        "sma20_prev": sma20_prev,
+        "above_sma200_now": above_sma200_now,
+        "sma200_px_now": round(sma200_px_now, 2),
+    }
+
+
+def _fetch_gold_overlay(offline: bool) -> dict:
+    """Download latest GLD history (or load local CSV) and compute cash-sweep overlay metrics."""
+    if not offline:
+        try:
+            import yfinance as yf
+            start_dt = (pd.Timestamp.today() - pd.Timedelta(days=450)).strftime("%Y-%m-%d")
+            end_dt = (pd.Timestamp.today() + pd.Timedelta(days=2)).strftime("%Y-%m-%d")
+            raw = yf.download(
+                ["GLD"],
+                start=start_dt,
+                end=end_dt,
+                auto_adjust=False,
+                progress=False,
+                group_by="ticker",
+                threads=False,
+            )
+            g_df = _extract_ticker_df(raw, "GLD")
+            if g_df is not None and not g_df.empty:
+                col = "Adj Close" if "Adj Close" in g_df.columns else "Close"
+                s = g_df[col].fillna(g_df["Close"]) if "Close" in g_df.columns else g_df[col]
+                s.index = pd.to_datetime(s.index).tz_localize(None)
+                s = s[s > 0].dropna().sort_index()
+                s = s[~s.index.duplicated(keep="last")]
+                if len(s) >= 225:
+                    return {**_compute_gold_overlay_metrics(s), "data_source": "LIVE Yahoo Finance"}
+        except Exception as exc:
+            print(f"  [Info] Live download unavailable for GLD ({exc.__class__.__name__}); using saved local dataset.")
+
+    for csv_path in [
+        ROOT / "data" / "gold" / "gold_prices_usd.csv",
+        ROOT / "data" / "diversification" / "diversifier_prices_usd.csv",
+    ]:
+        if csv_path.exists():
+            df_g = pd.read_csv(csv_path, index_col=0, parse_dates=True)
+            if "GLD" in df_g.columns:
+                s = df_g["GLD"].dropna().iloc[-350:]
+                if len(s) >= 225:
+                    return {**_compute_gold_overlay_metrics(s), "data_source": f"LOCAL CSV ({csv_path.name})"}
+    raise FileNotFoundError("Unable to load GLD history from Yahoo Finance or local CSVs.")
+
+
+def _compute_gold_cash_sweep_allocations(
+    capital_usd: float,
+    sp_now: float,
+    sp_prev: float,
+    nk_now: float,
+    nk_prev: float,
+    g_mult_now: float,
+    g_mult_prev: float,
+) -> dict[str, float]:
+    """
+    Compute exact dollar allocations for 50/50 Core (SSO + EZJ) + Idle-Cash Sweep into 1x GLD + residual SGOV.
+    S&P and Nikkei get 100% first priority; leftover idle cash is swept into GLD at `g_mult`.
+    """
+    us_now = capital_usd * (0.5 * sp_now)
+    us_prev = capital_usd * (0.5 * sp_prev)
+    jp_now = capital_usd * (0.5 * nk_now)
+    jp_prev = capital_usd * (0.5 * nk_prev)
+    idle_now = max(0.0, capital_usd - us_now - jp_now)
+    idle_prev = max(0.0, capital_usd - us_prev - jp_prev)
+    gld_now = idle_now * float(np.clip(g_mult_now, 0.0, 1.0))
+    gld_prev = idle_prev * float(np.clip(g_mult_prev, 0.0, 1.0))
+    cash_now = max(0.0, capital_usd - us_now - jp_now - gld_now)
+    eff_exp = 2.0 * (0.5 * sp_now + 0.5 * nk_now) + (gld_now / capital_usd if capital_usd > 0 else 0.0)
+    return {
+        "us_now": us_now,
+        "us_prev": us_prev,
+        "jp_now": jp_now,
+        "jp_prev": jp_prev,
+        "gld_now": gld_now,
+        "gld_prev": gld_prev,
+        "cash_now": cash_now,
+        "eff_exp": eff_exp,
+    }
+
+
 def _slice_bar(w_frac: float, total: int = 10) -> str:
     """Visual 10-slice tranche bar, e.g. '██████████ 10/10 (100%)'."""
     active = int(round(float(np.clip(w_frac, 0.0, 1.0)) * total))
@@ -262,14 +428,21 @@ def _score_cushion_note(score: float) -> str:
     return "BEARISH — Firmly defensive (stay in cash)"
 
 
-def _dollar_trade_note(now_amt: float, prev_amt: float, asset_lbl: str, sym: str = "$", tol: float = 1.0) -> str:
+def _dollar_trade_note(
+    now_amt: float,
+    prev_amt: float,
+    asset_lbl: str,
+    sym: str = "$",
+    tol: float = 1.0,
+    zero_tol: float = 1.0,
+) -> str:
     """Unambiguous dollar-denominated action instruction comparing today vs. yesterday."""
     diff = now_amt - prev_amt
-    if now_amt <= tol and prev_amt <= tol:
+    if now_amt <= zero_tol and prev_amt <= zero_tol:
         return f"OUT — Keep {sym}0 in {asset_lbl} (100% Cash)"
-    if prev_amt <= tol and now_amt > tol:
+    if prev_amt <= zero_tol and now_amt > zero_tol:
         return f"NEW BUY +{sym}{now_amt:,.0f} of {asset_lbl}"
-    if now_amt <= tol and prev_amt > tol:
+    if now_amt <= zero_tol and prev_amt > zero_tol:
         return f"SELL ALL -{sym}{prev_amt:,.0f} of {asset_lbl} -> Cash"
     if diff > tol:
         return f"BUY +{sym}{diff:,.0f} {asset_lbl} ({sym}{prev_amt:,.0f} -> {sym}{now_amt:,.0f})"
@@ -327,7 +500,9 @@ def evaluate_live_market(
     if index_only or len(stocks_all) == 0:
         top20: list[str] = []
     else:
-        top20 = turn_df[stocks_all].iloc[-252:].mean(axis=0).sort_values(ascending=False).iloc[:20].index.tolist()
+        # Exclude partial final intraday bar volume from 252-day turnover ranking
+        turn_hist = turn_df[stocks_all].iloc[:-1] if len(turn_df) > 252 else turn_df[stocks_all]
+        top20 = turn_hist.iloc[-252:].mean(axis=0).sort_values(ascending=False).iloc[:20].index.tolist()
     eval_tickers = [spec.index_ticker] + top20
 
     # Build causal 300-day windows for the trailing `n_tranches_eval` closes [N - n_tranches_eval .. N - 1]
@@ -430,6 +605,7 @@ def evaluate_live_market(
         "local_capital": capital,
         "fx_rate": fx_rate,
         "data_source": src_label,
+        "intraday_note": _intraday_bar_status(spec.slug, str(latest_date.date()), src_label),
         "latest_date": str(latest_date.date()),
         "prev_date": str(prev_date.date()),
         "index_close": float(adj_df[spec.index_ticker].iloc[-1]),
@@ -473,6 +649,7 @@ def format_report_and_print(
     summaries: list[tuple[dict, pd.DataFrame]],
     capital_usd: float,
     out_dir: Path,
+    gold_overlay: dict | None = None,
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     ts_now = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -549,7 +726,27 @@ def format_report_and_print(
             "vt20_now_pct": round(float(meta["vt20_now_pct"]), 1),
             "f2x_now_pct": round(float(meta["f2x_now_pct"]), 1),
             "data_source": meta["data_source"],
+            "intraday_note": meta.get("intraday_note"),
         })
+    intraday_notes = [f"{m['spec'].name}: {m['intraday_note']}" for m, _ in summaries if m.get("intraday_note")]
+    if gold_overlay is not None:
+        g_sma_status = "ABOVE" if gold_overlay["above_sma200_now"] else "BELOW"
+        g_sma_slices = int(round(gold_overlay["sma20_now"] * 20.0))
+        g_line = (
+            f"Gold (GLD, {gold_overlay['latest_date']}): ${gold_overlay['close']:,.2f} ({gold_overlay['day_ret_pct']:+.2f}%) | "
+            f"Vol {gold_overlay['causal_vol_pct']:.1f}% | VolMgr15% Sweep={gold_overlay['vm15_now']*100:.1f}% | "
+            f"SMA-200 (${gold_overlay['sma200_px_now']:,.2f}): {g_sma_status} ({g_sma_slices}/20 = {gold_overlay['sma20_now']*100:.0f}%)"
+        )
+        print("  " + g_line)
+        md_lines.append(
+            f"> **Gold Cash-Sweep Overlay (`GLD`, `{gold_overlay['latest_date']}`)**: "
+            f"`${gold_overlay['close']:,.2f}` (`{gold_overlay['day_ret_pct']:+.2f}%`) | "
+            f"Vol `{gold_overlay['causal_vol_pct']:.1f}%` | **VolMgr 15% Sweep**: `{gold_overlay['vm15_now']*100:.1f}%` of idle cash | "
+            f"`SMA-200` (`${gold_overlay['sma200_px_now']:,.2f}`): **{g_sma_status}** (`{g_sma_slices}/20 = {gold_overlay['sma20_now']*100:.0f}%`)."
+        )
+    if intraday_notes:
+        print("  [Session Timing] " + " | ".join(intraday_notes))
+        md_lines.append("> **Session Timing Note**: " + " | ".join(intraday_notes))
     md_lines.append("")
 
     # -------------------------------------------------------------------------
@@ -571,74 +768,126 @@ def format_report_and_print(
         nk_now = mnk["unlev_h10_now_pct"] / 100.0
         nk_prev = mnk["unlev_h10_prev_pct"] / 100.0
 
-        # Pooled 10-Slot Queue aligned on S&P trading calendar
-        sp_s = msp["idx_on_10_series"]
-        nk_s = mnk["idx_on_10_series"].reindex(sp_s.index.union(mnk["idx_on_10_series"].index)).ffill().reindex(sp_s.index).fillna(0.0)
-        q_sp = np.where((sp_s > 0) & (nk_s > 0), 0.5, np.where(sp_s > 0, 1.0, 0.0))
-        q_nk = np.where((sp_s > 0) & (nk_s > 0), 0.5, np.where(nk_s > 0, 1.0, 0.0))
-        q_sp_now, q_sp_prev = float(np.mean(q_sp[-10:])), float(np.mean(q_sp[-11:-1]))
-        q_nk_now, q_nk_prev = float(np.mean(q_nk[-10:])), float(np.mean(q_nk[-11:-1]))
+        # Pooled 10-Slot Queue aligned on sorted union calendar (preserves closed Tokyo signal before NYSE open)
+        q_sp_now, q_sp_prev, q_nk_now, q_nk_prev = _compute_pooled_queue_weights(
+            msp["idx_on_10_series"], mnk["idx_on_10_series"]
+        )
+        zero_tol = max(1.0, capital_usd * 0.001)
+        discrete_tol = max(1.0, capital_usd * 0.005)
+        vol_tol = max(1.0, capital_usd * 0.025)
 
         # Option A: Combined 50/50 (2x)
         a_sp_now, a_sp_prev = capital_usd * (0.5 * sp_now), capital_usd * (0.5 * sp_prev)
         a_nk_now, a_nk_prev = capital_usd * (0.5 * nk_now), capital_usd * (0.5 * nk_prev)
         a_cash = max(0.0, capital_usd - a_sp_now - a_nk_now)
         a_exp = 2.0 * (0.5 * sp_now + 0.5 * nk_now)
-        a_act = _dollar_trade_note(a_sp_now, a_sp_prev, "SSO") + " | " + _dollar_trade_note(a_nk_now, a_nk_prev, "EZJ")
+        a_act = (
+            _dollar_trade_note(a_sp_now, a_sp_prev, "SSO", tol=discrete_tol, zero_tol=zero_tol)
+            + " | "
+            + _dollar_trade_note(a_nk_now, a_nk_prev, "EZJ", tol=discrete_tol, zero_tol=zero_tol)
+        )
 
         # Option B: Combined Pooled 10-Slot Queue (2x)
         b_sp_now, b_sp_prev = capital_usd * q_sp_now, capital_usd * q_sp_prev
         b_nk_now, b_nk_prev = capital_usd * q_nk_now, capital_usd * q_nk_prev
         b_cash = max(0.0, capital_usd - b_sp_now - b_nk_now)
         b_exp = 2.0 * (q_sp_now + q_nk_now)
-        b_act = _dollar_trade_note(b_sp_now, b_sp_prev, "SSO") + " | " + _dollar_trade_note(b_nk_now, b_nk_prev, "EZJ")
+        b_act = (
+            _dollar_trade_note(b_sp_now, b_sp_prev, "SSO", tol=discrete_tol, zero_tol=zero_tol)
+            + " | "
+            + _dollar_trade_note(b_nk_now, b_nk_prev, "EZJ", tol=discrete_tol, zero_tol=zero_tol)
+        )
 
-        # Option C: S&P Only, Vol-Adjusted 2x ETF (caps cash at 100% SSO = 2.00x effective)
+        # Option C: S&P Only, Vol-Adjusted 2x ETF (caps cash at 100% SSO = 2.00x; 2.5% rebalance deadband suppresses $1-$5 vol jitter)
         c_frac_now = min(1.0, (msp["vt20_now_pct"] / 100.0) / 2.0)
         c_frac_prev = min(1.0, (msp["vt20_prev_pct"] / 100.0) / 2.0)
         c_sp_now, c_sp_prev = capital_usd * c_frac_now, capital_usd * c_frac_prev
         c_cash = max(0.0, capital_usd - c_sp_now)
         c_exp = 2.0 * c_frac_now
-        c_act = _dollar_trade_note(c_sp_now, c_sp_prev, "SSO")
+        c_act = _dollar_trade_note(c_sp_now, c_sp_prev, "SSO", tol=vol_tol, zero_tol=zero_tol)
 
         # Option D: S&P Only, Fixed 2x (SSO)
         d_sp_now, d_sp_prev = capital_usd * sp_now, capital_usd * sp_prev
         d_cash = max(0.0, capital_usd - d_sp_now)
         d_exp = 2.0 * sp_now
-        d_act = _dollar_trade_note(d_sp_now, d_sp_prev, "SSO")
+        d_act = _dollar_trade_note(d_sp_now, d_sp_prev, "SSO", tol=discrete_tol, zero_tol=zero_tol)
 
         # Option E: S&P Only, Unlevered 1x (SPY/VOO)
         e_sp_now, e_sp_prev = capital_usd * sp_now, capital_usd * sp_prev
         e_cash = max(0.0, capital_usd - e_sp_now)
         e_exp = 1.0 * sp_now
-        e_act = _dollar_trade_note(e_sp_now, e_sp_prev, "SPY")
+        e_act = _dollar_trade_note(e_sp_now, e_sp_prev, "SPY", tol=discrete_tol, zero_tol=zero_tol)
 
-        menu_rows = [
-            ("Option A — Combined 50/50 (2x) [Recommended Smooth]", f"${a_sp_now:,.0f} SSO", f"${a_nk_now:,.0f} EZJ", f"${a_cash:,.0f} SGOV", f"{a_exp:.2f}x", a_act),
-            ("Option B — Combined Pooled Queue (2x) [Max 5Y Growth]", f"${b_sp_now:,.0f} SSO", f"${b_nk_now:,.0f} EZJ", f"${b_cash:,.0f} SGOV", f"{b_exp:.2f}x", b_act),
-            ("Option C — S&P 500 Only, Vol-Adjusted 2x [Auto Risk]", f"${c_sp_now:,.0f} SSO", "—", f"${c_cash:,.0f} SGOV", f"{c_exp:.2f}x", c_act),
-            ("Option D — S&P 500 Only, Fixed 2x [Aggressive]", f"${d_sp_now:,.0f} SSO", "—", f"${d_cash:,.0f} SGOV", f"{d_exp:.2f}x", d_act),
-            ("Option E — S&P 500 Only, Unlevered 1x [Conservative]", f"${e_sp_now:,.0f} SPY", "—", f"${e_cash:,.0f} SGOV", f"{e_exp:.2f}x", e_act),
-        ]
+        menu_rows: list[tuple[str, str, str, str, str, str, str]] = []
+        if gold_overlay is not None:
+            ap_alloc = _compute_gold_cash_sweep_allocations(
+                capital_usd, sp_now, sp_prev, nk_now, nk_prev, gold_overlay["vm15_now"], gold_overlay["vm15_prev"]
+            )
+            ap_act = (
+                _dollar_trade_note(ap_alloc["us_now"], ap_alloc["us_prev"], "SSO", tol=discrete_tol, zero_tol=zero_tol)
+                + " | "
+                + _dollar_trade_note(ap_alloc["jp_now"], ap_alloc["jp_prev"], "EZJ", tol=discrete_tol, zero_tol=zero_tol)
+                + " | "
+                + _dollar_trade_note(ap_alloc["gld_now"], ap_alloc["gld_prev"], "GLD", tol=vol_tol, zero_tol=zero_tol)
+            )
+            menu_rows.append((
+                "Option A+ — 50/50 + GLD Cash-Sweep (VolMgr 15%) [#1 Winner]",
+                f"${ap_alloc['us_now']:,.0f} SSO",
+                f"${ap_alloc['jp_now']:,.0f} EZJ",
+                f"${ap_alloc['gld_now']:,.0f} GLD",
+                f"${ap_alloc['cash_now']:,.0f} SGOV",
+                f"{ap_alloc['eff_exp']:.2f}x",
+                ap_act,
+            ))
 
-        print(f"  {'Portfolio Option':<50} | {'US ETF':>10} | {'Japan ETF':>10} | {'T-Bills':>11} | {'Exposure':>8} | {'What to Trade Today (vs. Yesterday)'}")
-        print("-" * 100)
-        for nm, us_s, jp_s, tb_s, ex_s, act_s in menu_rows:
-            print(f"  {nm:<50} | {us_s:>10} | {jp_s:>10} | {tb_s:>11} | {ex_s:>8} | {act_s}")
+            asma_alloc = _compute_gold_cash_sweep_allocations(
+                capital_usd, sp_now, sp_prev, nk_now, nk_prev, gold_overlay["sma20_now"], gold_overlay["sma20_prev"]
+            )
+            asma_act = (
+                _dollar_trade_note(asma_alloc["us_now"], asma_alloc["us_prev"], "SSO", tol=discrete_tol, zero_tol=zero_tol)
+                + " | "
+                + _dollar_trade_note(asma_alloc["jp_now"], asma_alloc["jp_prev"], "EZJ", tol=discrete_tol, zero_tol=zero_tol)
+                + " | "
+                + _dollar_trade_note(asma_alloc["gld_now"], asma_alloc["gld_prev"], "GLD", tol=discrete_tol, zero_tol=zero_tol)
+            )
+            menu_rows.append((
+                "Option A-SMA — 50/50 + GLD Cash-Sweep (SMA-200)",
+                f"${asma_alloc['us_now']:,.0f} SSO",
+                f"${asma_alloc['jp_now']:,.0f} EZJ",
+                f"${asma_alloc['gld_now']:,.0f} GLD",
+                f"${asma_alloc['cash_now']:,.0f} SGOV",
+                f"{asma_alloc['eff_exp']:.2f}x",
+                asma_act,
+            ))
+
+        menu_rows.extend([
+            ("Option A — Combined 50/50 (2x) [Recommended Smooth]", f"${a_sp_now:,.0f} SSO", f"${a_nk_now:,.0f} EZJ", "—", f"${a_cash:,.0f} SGOV", f"{a_exp:.2f}x", a_act),
+            ("Option B — Combined Pooled Queue (2x) [Max 5Y Growth]", f"${b_sp_now:,.0f} SSO", f"${b_nk_now:,.0f} EZJ", "—", f"${b_cash:,.0f} SGOV", f"{b_exp:.2f}x", b_act),
+            ("Option C — S&P 500 Only, Vol-Adjusted 2x [Auto Risk]", f"${c_sp_now:,.0f} SSO", "—", "—", f"${c_cash:,.0f} SGOV", f"{c_exp:.2f}x", c_act),
+            ("Option D — S&P 500 Only, Fixed 2x [Aggressive]", f"${d_sp_now:,.0f} SSO", "—", "—", f"${d_cash:,.0f} SGOV", f"{d_exp:.2f}x", d_act),
+            ("Option E — S&P 500 Only, Unlevered 1x [Conservative]", f"${e_sp_now:,.0f} SPY", "—", "—", f"${e_cash:,.0f} SGOV", f"{e_exp:.2f}x", e_act),
+        ])
+
+        print(f"  {'Portfolio Option':<58} | {'US ETF':>10} | {'Japan ETF':>10} | {'Gold ETF':>10} | {'T-Bills':>11} | {'Exposure':>8} | {'What to Trade Today (vs. Yesterday)'}")
+        print("-" * 120)
+        for nm, us_s, jp_s, gl_s, tb_s, ex_s, act_s in menu_rows:
+            print(f"  {nm:<58} | {us_s:>10} | {jp_s:>10} | {gl_s:>10} | {tb_s:>11} | {ex_s:>8} | {act_s}")
 
         md_lines.extend([
-            "| Portfolio Option | US ETF (`SSO` / `SPY`) | Japan ETF (`EZJ`) | Cash (`SGOV` T-Bills) | Effective Exposure | What to Trade Today (vs. Yesterday) |",
-            "| :--- | :---: | :---: | :---: | :---: | :--- |",
+            "| Portfolio Option | US ETF (`SSO` / `SPY`) | Japan ETF (`EZJ`) | Gold ETF (`GLD`) | Cash (`SGOV` T-Bills) | Effective Exposure | What to Trade Today (vs. Yesterday) |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :--- |",
         ])
-        for nm, us_s, jp_s, tb_s, ex_s, act_s in menu_rows:
+        for nm, us_s, jp_s, gl_s, tb_s, ex_s, act_s in menu_rows:
             us_md = f"**`{us_s}`**" if us_s != "—" else "—"
             jp_md = f"**`{jp_s}`**" if jp_s != "—" else "—"
+            gl_md = f"**`{gl_s}`**" if gl_s != "—" else "—"
             act_md = " \\| ".join(f"`{part}`" for part in act_s.split(" | "))
-            md_lines.append(f"| **{nm}** | {us_md} | {jp_md} | **`{tb_s}`** | `{ex_s}` | {act_md} |")
+            md_lines.append(f"| **{nm}** | {us_md} | {jp_md} | {gl_md} | **`{tb_s}`** | `{ex_s}` | {act_md} |")
             portfolio_records.append({
                 "name": nm,
                 "us_etf": us_s,
                 "jp_etf": jp_s,
+                "gold_etf": gl_s,
                 "cash_etf": tb_s,
                 "exposure": ex_s,
                 "action": act_s,
@@ -646,7 +895,8 @@ def format_report_and_print(
         if (msp["vt20_now_pct"] / 100.0) > 2.0:
             md_lines.append("> *Note on Option C*: Uncapped futures Vol-Target (`{0:.1f}%`) exceeds `200%`; ETF execution caps at `100%` `SSO` (`2.00x` exposure).".format(msp["vt20_now_pct"]))
         md_lines.append("")
-        has_trade_today = any(("BUY" in opt["action"] or "SELL" in opt["action"]) for opt in portfolio_records[:2])
+        check_count = 4 if gold_overlay is not None else 2
+        has_trade_today = any(("BUY" in opt["action"] or "SELL" in opt["action"]) for opt in portfolio_records[:check_count])
     else:
         print(f"  {'Portfolio Option':<44} | {'Market ETF':>15} | {'Cash ETF':>15} | {'Exposure':>8} | {'What to Trade Today (vs. Yesterday)'}")
         print("-" * 100)
@@ -663,13 +913,14 @@ def format_report_and_print(
             vt_frac_n = min(1.0, (meta["vt20_now_pct"] / 100.0) / 2.0)
             vt_frac_p = min(1.0, (meta["vt20_prev_pct"] / 100.0) / 2.0)
             single_rows = [
-                (f"{spec.name} — Vol-Adjusted 2x", cap * vt_frac_n, cap * vt_frac_p, etf_2x, 2.0 * vt_frac_n),
-                (f"{spec.name} — Fixed 2x", cap * w10_n, cap * w10_p, etf_2x, 2.0 * w10_n),
-                (f"{spec.name} — Unlevered 1x", cap * w10_n, cap * w10_p, etf_1x, 1.0 * w10_n),
+                (f"{spec.name} — Vol-Adjusted 2x", cap * vt_frac_n, cap * vt_frac_p, etf_2x, 2.0 * vt_frac_n, max(1.0, cap * 0.025)),
+                (f"{spec.name} — Fixed 2x", cap * w10_n, cap * w10_p, etf_2x, 2.0 * w10_n, max(1.0, cap * 0.005)),
+                (f"{spec.name} — Unlevered 1x", cap * w10_n, cap * w10_p, etf_1x, 1.0 * w10_n, max(1.0, cap * 0.005)),
             ]
-            for nm, now_a, prev_a, tk_etf, ex_x in single_rows:
+            zero_tol_loc = max(1.0, cap * 0.001)
+            for nm, now_a, prev_a, tk_etf, ex_x, row_tol in single_rows:
                 cash_a = max(0.0, cap - now_a)
-                act_s = _dollar_trade_note(now_a, prev_a, tk_etf, sym=sym, tol=max(1.0, cap * 0.001))
+                act_s = _dollar_trade_note(now_a, prev_a, tk_etf, sym=sym, tol=row_tol, zero_tol=zero_tol_loc)
                 m_str = f"{sym}{now_a:,.0f} {tk_etf}"
                 c_str = f"{sym}{cash_a:,.0f} {etf_cash}"
                 print(f"  {nm:<44} | {m_str:>15} | {c_str:>15} | {ex_x:>7.2f}x | {act_s}")
@@ -678,6 +929,7 @@ def format_report_and_print(
                     "name": nm,
                     "us_etf": m_str if spec.slug == "sp500" else "—",
                     "jp_etf": m_str if spec.slug == "nikkei225" else "—",
+                    "gold_etf": "—",
                     "cash_etf": c_str,
                     "exposure": f"{ex_x:.2f}x",
                     "action": act_s,
@@ -802,6 +1054,7 @@ def format_report_and_print(
         "capital_usd": float(capital_usd),
         "index_only": bool(all(m.get("index_only", False) for m, _ in summaries)),
         "has_trade_today": bool(has_trade_today),
+        "gold_overlay": gold_overlay,
         "markets": market_records,
         "portfolio_options": portfolio_records,
     }
@@ -862,7 +1115,8 @@ def main() -> None:
                 )
             )
 
-    format_report_and_print(summaries, capital_usd=args.capital, out_dir=ROOT / "results" / "live")
+    gold_overlay = _fetch_gold_overlay(offline=args.offline) if ("sp500" in selected and "nikkei225" in selected) else None
+    format_report_and_print(summaries, capital_usd=args.capital, out_dir=ROOT / "results" / "live", gold_overlay=gold_overlay)
 
 
 if __name__ == "__main__":

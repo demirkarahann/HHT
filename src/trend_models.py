@@ -9,11 +9,8 @@ import time
 import numpy as np
 import pandas as pd
 from scipy import stats
-import torch
-import torch.nn as nn
 
 from src.hht import compute_end_effect_lambda
-from src.models import HHTLSTMNet, LSBoostRTE
 
 
 def build_multiday_trend_features(
@@ -140,6 +137,8 @@ def run_purged_trend_rte(
       So Python slice `[: test_idx - horizon + 1]` has last index `test_idx - horizon`,
       whose target ends at `origin_{test_idx}` (100% known at decision time!).
     """
+    from src.models import LSBoostRTE
+
     X_seq = build_multiday_trend_features(causal_bank, feature_mode=feature_mode, tau=5, step_stride=3)
     M = len(X_seq)
     train_total = M - test_count
@@ -206,6 +205,10 @@ def run_purged_trend_lstm(
     Strictly purged walk-forward 2-Layer LSTM predicting H-day forward trend return.
     Enforces `u <= test_idx - horizon` so zero future return overlap leaks into training.
     """
+    import torch
+    import torch.nn as nn
+    from src.models import HHTLSTMNet
+
     torch.manual_seed(seed)
     np.random.seed(seed)
     torch.set_num_threads(2)

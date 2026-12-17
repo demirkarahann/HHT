@@ -16,22 +16,24 @@ echo ===========================================================================
 echo   HHT Multi-Day Trading ^& Research Launcher (Uses .venv\Scripts\python.exe)
 echo ============================================================================
 echo   [1] TODAY'S LIVE TRADING RECOMMENDATIONS  (scripts\live_daily_signals.py)
-echo   [2] Run 4-Market Synthesis Comparison     (scripts\run_cross_market_comparison.py)
-echo   [3] Run US S^&P 500 + CME Futures Study    (scripts\sp500\run_us_sp500_study.py)
-echo   [4] Run German DAX 40 + FDAX Study        (scripts\dax40\run_de_dax_study.py)
+echo   [2] Run 3-Market Synthesis Comparison     (scripts\run_cross_market_comparison.py)
+echo   [3] Run US S^&P 500 + CME Futures Study    (scripts\sp500\run_sp500_study.py)
+echo   [4] Run German DAX 40 + FDAX Study        (scripts\dax40\run_dax40_study.py)
 echo   [5] Run Nikkei 225 + OSE Futures Study    (scripts\nikkei225\01 ^& 02)
-echo   [6] Run BIST 100 Cash-Aware Study         (scripts\bist100\03_run_cash_aware_filter.py)
-echo   [7] Run Zero-Leakage Unit Tests           (tests\test_hht_leakfree ^& test_trend_purged)
+echo   [6] Run Gold (GLD/UGL) 5Y ^& 20Y Study     (scripts\gold\run_gold_study.py)
+echo   [7] Run 14-ETF Diversifier ^& Cash-Sweep   (scripts\diversification\run_diversifier_study.py)
+echo   [8] Run Zero-Leakage Unit Tests           (tests\test_hht_leakfree, test_trend_purged ^& audit)
 echo ============================================================================
-set /p choice="Select option [1-7]: "
+set /p choice="Select option [1-8]: "
 
 if "%choice%"=="1" goto :live_interactive
 if "%choice%"=="2" goto :compare
 if "%choice%"=="3" goto :sp500
 if "%choice%"=="4" goto :dax
 if "%choice%"=="5" goto :nikkei
-if "%choice%"=="6" goto :bist
-if "%choice%"=="7" goto :test
+if "%choice%"=="6" goto :gold
+if "%choice%"=="7" goto :diversify
+if "%choice%"=="8" goto :test
 echo Invalid selection.
 pause
 exit /b 1
@@ -43,14 +45,15 @@ set /p cap="Enter your portfolio capital in USD (press Enter for default 1000): 
 goto :end
 
 :dispatch
-if /i "%~1"=="live"    goto :live_cli
-if /i "%~1"=="compare" goto :compare
-if /i "%~1"=="sp500"   goto :sp500
-if /i "%~1"=="dax"     goto :dax
-if /i "%~1"=="nikkei"  goto :nikkei
-if /i "%~1"=="bist"    goto :bist
-if /i "%~1"=="test"    goto :test
-echo Usage: run.bat [live ^| compare ^| sp500 ^| dax ^| nikkei ^| bist ^| test]
+if /i "%~1"=="live"      goto :live_cli
+if /i "%~1"=="compare"   goto :compare
+if /i "%~1"=="sp500"     goto :sp500
+if /i "%~1"=="dax"       goto :dax
+if /i "%~1"=="nikkei"    goto :nikkei
+if /i "%~1"=="gold"      goto :gold
+if /i "%~1"=="diversify" goto :diversify
+if /i "%~1"=="test"      goto :test
+echo Usage: run.bat [live ^| compare ^| sp500 ^| dax ^| nikkei ^| gold ^| diversify ^| test]
 exit /b 1
 
 :live_cli
@@ -63,11 +66,11 @@ goto :end
 goto :end
 
 :sp500
-"%PY%" -u scripts\sp500\run_us_sp500_study.py
+"%PY%" -u scripts\sp500\run_sp500_study.py
 goto :end
 
 :dax
-"%PY%" -u scripts\dax40\run_de_dax_study.py
+"%PY%" -u scripts\dax40\run_dax40_study.py
 goto :end
 
 :nikkei
@@ -75,8 +78,14 @@ goto :end
 "%PY%" -u scripts\nikkei225\02_run_nikkei_futures_overlay.py
 goto :end
 
-:bist
-"%PY%" -u scripts\bist100\03_run_cash_aware_filter.py
+:gold
+shift
+"%PY%" -u scripts\gold\run_gold_study.py %1 %2 %3 %4
+goto :end
+
+:diversify
+shift
+"%PY%" -u scripts\diversification\run_diversifier_study.py %1 %2 %3 %4
 goto :end
 
 :test

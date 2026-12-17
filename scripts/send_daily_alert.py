@@ -71,15 +71,28 @@ def build_telegram_html(payload: dict) -> str:
             f"  Status: <b>{status}</b> | Slices: <code>{sbar}</code> | Score: <code>{sc:+.3f}</code>"
         )
 
+    gold_ov = payload.get("gold_overlay")
+    if isinstance(gold_ov, dict):
+        g_sma_status = "ABOVE" if gold_ov.get("above_sma200_now") else "BELOW"
+        g_sma_pct = float(gold_ov.get("sma20_now", 0.0)) * 100.0
+        g_vm_pct = float(gold_ov.get("vm15_now", 0.0)) * 100.0
+        lines.append(
+            f"• <b>Gold Sweep (GLD)</b> ({_esc(gold_ov.get('latest_date', ''))}): "
+            f"<code>${float(gold_ov.get('close', 0.0)):,.2f} ({float(gold_ov.get('day_ret_pct', 0.0)):+.2f}%)</code>\n"
+            f"  Vol: <code>{float(gold_ov.get('causal_vol_pct', 0.0)):.1f}%</code> | "
+            f"VolMgr15%: <b><code>{g_vm_pct:.0f}%</code></b> | SMA-200 ({g_sma_status}): <code>{g_sma_pct:.0f}%</code>"
+        )
+
     lines.extend(["", f"<b>2. ${capital:,.0f} ETF Portfolio Menu</b>"])
     for opt in payload.get("portfolio_options", []):
         nm = _esc(opt["name"])
         us_e = _esc(opt["us_etf"])
         jp_e = _esc(opt["jp_etf"])
+        gold_e = _esc(opt.get("gold_etf", "—"))
         cash_e = _esc(opt["cash_etf"])
         exp = _esc(opt["exposure"])
         act = _esc(opt["action"])
-        parts = [p for p in [us_e, jp_e, cash_e] if p != "—"]
+        parts = [p for p in [us_e, jp_e, gold_e, cash_e] if p != "—"]
         alloc = " + ".join(parts)
         lines.append(
             f"• <b>{nm}</b>\n"
@@ -112,6 +125,7 @@ def build_email_subject_and_bodies(payload: dict) -> tuple[str, str, str]:
     has_trade = bool(payload.get("has_trade_today", False))
     markets = payload.get("markets", [])
     options = payload.get("portfolio_options", [])
+    gold_ov = payload.get("gold_overlay")
 
     latest_date = markets[0]["latest_date"] if markets else gen_at[:10]
     badge_txt = "ACTION TODAY" if has_trade else "NO TRADE / HOLD"
@@ -120,6 +134,8 @@ def build_email_subject_and_bodies(payload: dict) -> tuple[str, str, str]:
     for m in markets:
         short_nm = "S&P" if m["slug"] == "sp500" else ("Nikkei" if m["slug"] == "nikkei225" else m["slug"].upper())
         subj_parts.append(f"{short_nm} {float(m['unlev_h10_now_pct']):.0f}% ({float(m['idx_score_h10']):+.2f})")
+    if isinstance(gold_ov, dict):
+        subj_parts.append(f"GLD VolMgr {float(gold_ov.get('vm15_now', 0.0))*100:.0f}%")
     subject = " | ".join(subj_parts)
 
     # Plain-text fallback
@@ -134,9 +150,17 @@ def build_email_subject_and_bodies(payload: dict) -> tuple[str, str, str]:
             f"  - {m['name']} ({m['latest_date']}): {m['index_close']:,.2f} {m['ccy']} ({m['idx_day_ret_pct']:+.2f}%) | "
             f"{m['status']} | {m['slice_bar']} | Score {m['idx_score_h10']:+.3f} | {m['reading']}"
         )
+    if isinstance(gold_ov, dict):
+        g_sma_status = "ABOVE" if gold_ov.get("above_sma200_now") else "BELOW"
+        txt_lines.append(
+            f"  - Gold Sweep (GLD, {gold_ov.get('latest_date', '')}): ${float(gold_ov.get('close', 0.0)):,.2f} "
+            f"({float(gold_ov.get('day_ret_pct', 0.0)):+.2f}%) | Vol {float(gold_ov.get('causal_vol_pct', 0.0)):.1f}% | "
+            f"VolMgr15% Sweep {float(gold_ov.get('vm15_now', 0.0))*100:.1f}% | "
+            f"SMA-200 ({g_sma_status}) {float(gold_ov.get('sma20_now', 0.0))*100:.0f}%"
+        )
     txt_lines.extend(["", f"2. YOUR ${capital:,.0f} USD ETF PORTFOLIO MENU (Pick ONE Row)"])
     for opt in options:
-        alloc = " | ".join(p for p in [opt["us_etf"], opt["jp_etf"], opt["cash_etf"]] if p != "—")
+        alloc = " | ".join(p for p in [opt["us_etf"], opt["jp_etf"], opt.get("gold_etf", "—"), opt["cash_etf"]] if p != "—")
         txt_lines.append(f"  - {opt['name']} ({opt['exposure']}): {alloc} -> {opt['action']}")
     txt_lines.extend(["", "3. WAVE BREAKDOWN (Exit if Score <= 0.00)"])
     for m in markets:
@@ -171,10 +195,24 @@ def build_email_subject_and_bodies(payload: dict) -> tuple[str, str, str]:
             f"<td style='{td_style}'><b>{_esc(opt['name'])}</b></td>"
             f"<td style='{td_style}'><code>{_esc(opt['us_etf'])}</code></td>"
             f"<td style='{td_style}'><code>{_esc(opt['jp_etf'])}</code></td>"
+            f"<td style='{td_style}'><code>{_esc(opt.get('gold_etf', '—'))}</code></td>"
             f"<td style='{td_style}'><code>{_esc(opt['cash_etf'])}</code></td>"
             f"<td style='{td_style}'>{_esc(opt['exposure'])}</td>"
             f"<td style='{td_style}'><b>{_esc(opt['action'])}</b></td>"
             "</tr>"
+        )
+
+    gold_note_html = ""
+    if isinstance(gold_ov, dict):
+        g_sma_status = "ABOVE" if gold_ov.get("above_sma200_now") else "BELOW"
+        gold_note_html = (
+            f"<p style='font-size:12.5px;color:#2d3748;margin:8px 0 0;'>"
+            f"<b>Gold Cash-Sweep Overlay (<code>GLD</code>, {_esc(gold_ov.get('latest_date', ''))}):</b> "
+            f"<code>${float(gold_ov.get('close', 0.0)):,.2f} ({float(gold_ov.get('day_ret_pct', 0.0)):+.2f}%)</code> &middot; "
+            f"Vol <code>{float(gold_ov.get('causal_vol_pct', 0.0)):.1f}%</code> &middot; "
+            f"<b>VolMgr 15% Sweep: <code>{float(gold_ov.get('vm15_now', 0.0))*100:.1f}%</code></b> &middot; "
+            f"SMA-200 ({g_sma_status}): <code>{float(gold_ov.get('sma20_now', 0.0))*100:.0f}%</code>"
+            f"</p>"
         )
 
     wave_rows_html = []
@@ -211,6 +249,7 @@ def build_email_subject_and_bodies(payload: dict) -> tuple[str, str, str]:
     </thead>
     <tbody>{''.join(mkt_rows_html)}</tbody>
   </table>
+  {gold_note_html}
 
   <h3 style="margin:18px 0 6px;color:#1a365d;">2. Your ${capital:,.0f} USD ETF Portfolio Menu <i>(Pick ONE Row)</i></h3>
   <table style="border-collapse:collapse;width:100%;">
@@ -219,6 +258,7 @@ def build_email_subject_and_bodies(payload: dict) -> tuple[str, str, str]:
         <th style="{th_style}">Portfolio Option</th>
         <th style="{th_style}">US ETF</th>
         <th style="{th_style}">Japan ETF</th>
+        <th style="{th_style}">Gold ETF</th>
         <th style="{th_style}">T-Bills</th>
         <th style="{th_style}">Exposure</th>
         <th style="{th_style}">What to Trade Today</th>
