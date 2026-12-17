@@ -325,6 +325,8 @@ def _compute_gold_overlay_metrics(gld_s: pd.Series) -> dict:
         "close": round(float(s.iloc[-1]), 2),
         "day_ret_pct": round(float(rets.iloc[-1] * 100.0), 2) if pd.notna(rets.iloc[-1]) else 0.0,
         "causal_vol_pct": round(vol_now * 100.0, 1),
+        "cvol_now": vol_now,
+        "cvol_prev": vol_prev,
         "vm15_now": vm15_now,
         "vm15_prev": vm15_prev,
         "sma20_now": sma20_now,
@@ -398,6 +400,93 @@ def _compute_gold_cash_sweep_allocations(
     gld_prev = idle_prev * float(np.clip(g_mult_prev, 0.0, 1.0))
     cash_now = max(0.0, capital_usd - us_now - jp_now - gld_now)
     eff_exp = 2.0 * (0.5 * sp_now + 0.5 * nk_now) + (gld_now / capital_usd if capital_usd > 0 else 0.0)
+    return {
+        "us_now": us_now,
+        "us_prev": us_prev,
+        "jp_now": jp_now,
+        "jp_prev": jp_prev,
+        "gld_now": gld_now,
+        "gld_prev": gld_prev,
+        "cash_now": cash_now,
+        "eff_exp": eff_exp,
+    }
+
+
+def _compute_pooled_gold_sweep_allocations(
+    capital_usd: float,
+    q_sp_now: float,
+    q_sp_prev: float,
+    q_nk_now: float,
+    q_nk_prev: float,
+    g_mult_now: float,
+    g_mult_prev: float,
+) -> dict[str, float]:
+    """
+    Compute exact dollar allocations for Pooled 10-Slot Queue (SSO + EZJ) + Idle-Cash Sweep into 1x GLD + SGOV.
+    Equity queue positions get 100% first priority; remaining idle cash is swept into GLD at `g_mult`.
+    """
+    us_now = capital_usd * float(np.clip(q_sp_now, 0.0, 1.0))
+    us_prev = capital_usd * float(np.clip(q_sp_prev, 0.0, 1.0))
+    jp_now = capital_usd * float(np.clip(q_nk_now, 0.0, 1.0))
+    jp_prev = capital_usd * float(np.clip(q_nk_prev, 0.0, 1.0))
+    idle_now = max(0.0, capital_usd - us_now - jp_now)
+    idle_prev = max(0.0, capital_usd - us_prev - jp_prev)
+    gld_now = idle_now * float(np.clip(g_mult_now, 0.0, 1.0))
+    gld_prev = idle_prev * float(np.clip(g_mult_prev, 0.0, 1.0))
+    cash_now = max(0.0, capital_usd - us_now - jp_now - gld_now)
+    eff_exp = (2.0 * (us_now + jp_now) + gld_now) / capital_usd if capital_usd > 0 else 0.0
+    return {
+        "us_now": us_now,
+        "us_prev": us_prev,
+        "jp_now": jp_now,
+        "jp_prev": jp_prev,
+        "gld_now": gld_now,
+        "gld_prev": gld_prev,
+        "cash_now": cash_now,
+        "eff_exp": eff_exp,
+    }
+
+
+def _compute_invvol_gold_allocations(
+    capital_usd: float,
+    sp_now: float,
+    sp_prev: float,
+    nk_now: float,
+    nk_prev: float,
+    g_mult_now: float,
+    g_mult_prev: float,
+    vol_sp_now: float,
+    vol_sp_prev: float,
+    vol_nk_now: float,
+    vol_nk_prev: float,
+    vol_g_now: float,
+    vol_g_prev: float,
+) -> dict[str, float]:
+    """
+    Compute exact dollar allocations for Causal Inverse-Volatility Parity across 2x SSO, 2x EZJ, and 1x GLD.
+    Each sleeve's inverse-effective-vol capital share is capped at 0.50 and re-normalized to sum to 1.0.
+    """
+    def _shares(v_sp: float, v_nk: float, v_g: float) -> tuple[float, float, float]:
+        raw = np.array([
+            1.0 / (max(float(v_sp), 0.10) * 2.0),
+            1.0 / (max(float(v_nk), 0.10) * 2.0),
+            1.0 / (max(float(v_g), 0.10) * 1.0),
+        ], dtype=float)
+        sh = np.minimum(raw / raw.sum(), 0.50)
+        sh = sh / sh.sum()
+        return float(sh[0]), float(sh[1]), float(sh[2])
+
+    sh_sp_now, sh_nk_now, sh_g_now = _shares(vol_sp_now, vol_nk_now, vol_g_now)
+    sh_sp_prev, sh_nk_prev, sh_g_prev = _shares(vol_sp_prev, vol_nk_prev, vol_g_prev)
+
+    us_now = capital_usd * sh_sp_now * float(np.clip(sp_now, 0.0, 1.0))
+    us_prev = capital_usd * sh_sp_prev * float(np.clip(sp_prev, 0.0, 1.0))
+    jp_now = capital_usd * sh_nk_now * float(np.clip(nk_now, 0.0, 1.0))
+    jp_prev = capital_usd * sh_nk_prev * float(np.clip(nk_prev, 0.0, 1.0))
+    gld_now = capital_usd * sh_g_now * float(np.clip(g_mult_now, 0.0, 1.0))
+    gld_prev = capital_usd * sh_g_prev * float(np.clip(g_mult_prev, 0.0, 1.0))
+    cash_now = max(0.0, capital_usd - us_now - jp_now - gld_now)
+    eff_exp = (2.0 * (us_now + jp_now) + gld_now) / capital_usd if capital_usd > 0 else 0.0
     return {
         "us_now": us_now,
         "us_prev": us_prev,
@@ -616,6 +705,8 @@ def evaluate_live_market(
         "idx_quad": idx_quad,
         "regime_label": _phase_regime_label(idx_score10, idx_vel, idx_quad),
         "causal_vol_pct": vol_now * 100.0,
+        "cvol_now": vol_now,
+        "cvol_prev": vol_prev,
         "idx_on_10_series": pd.Series(idx_on_10, index=eval_dates),
         "unlev_h10_prev_pct": w_idx10_prev * 100.0,
         "unlev_h10_now_pct": w_idx10_now * 100.0,
@@ -776,97 +867,98 @@ def format_report_and_print(
         discrete_tol = max(1.0, capital_usd * 0.005)
         vol_tol = max(1.0, capital_usd * 0.025)
 
-        # Option A: Combined 50/50 (2x)
-        a_sp_now, a_sp_prev = capital_usd * (0.5 * sp_now), capital_usd * (0.5 * sp_prev)
-        a_nk_now, a_nk_prev = capital_usd * (0.5 * nk_now), capital_usd * (0.5 * nk_prev)
-        a_cash = max(0.0, capital_usd - a_sp_now - a_nk_now)
-        a_exp = 2.0 * (0.5 * sp_now + 0.5 * nk_now)
-        a_act = (
-            _dollar_trade_note(a_sp_now, a_sp_prev, "SSO", tol=discrete_tol, zero_tol=zero_tol)
+        if gold_overlay is None:
+            try:
+                gold_overlay = _fetch_gold_overlay(offline=True)
+            except Exception:
+                gold_overlay = {
+                    "vm15_now": 0.0,
+                    "vm15_prev": 0.0,
+                    "sma20_now": 0.0,
+                    "sma20_prev": 0.0,
+                    "cvol_now": 0.20,
+                    "cvol_prev": 0.20,
+                    "causal_vol_pct": 20.0,
+                }
+
+        vol_sp_now = float(msp.get("cvol_now", msp["causal_vol_pct"] / 100.0))
+        vol_sp_prev = float(msp.get("cvol_prev", vol_sp_now))
+        vol_nk_now = float(mnk.get("cvol_now", mnk["causal_vol_pct"] / 100.0))
+        vol_nk_prev = float(mnk.get("cvol_prev", vol_nk_now))
+        vol_g_now = float(gold_overlay.get("cvol_now", float(gold_overlay.get("causal_vol_pct", 20.0)) / 100.0))
+        vol_g_prev = float(gold_overlay.get("cvol_prev", vol_g_now))
+
+        # 1. Best Overall — 50/50 + GLD Sweep (VolMgr 15%)
+        t1 = _compute_gold_cash_sweep_allocations(
+            capital_usd, sp_now, sp_prev, nk_now, nk_prev, gold_overlay["vm15_now"], gold_overlay["vm15_prev"]
+        )
+        t1_act = (
+            _dollar_trade_note(t1["us_now"], t1["us_prev"], "SSO", tol=discrete_tol, zero_tol=zero_tol)
             + " | "
-            + _dollar_trade_note(a_nk_now, a_nk_prev, "EZJ", tol=discrete_tol, zero_tol=zero_tol)
+            + _dollar_trade_note(t1["jp_now"], t1["jp_prev"], "EZJ", tol=discrete_tol, zero_tol=zero_tol)
+            + " | "
+            + _dollar_trade_note(t1["gld_now"], t1["gld_prev"], "GLD", tol=vol_tol, zero_tol=zero_tol)
         )
 
-        # Option B: Combined Pooled 10-Slot Queue (2x)
-        b_sp_now, b_sp_prev = capital_usd * q_sp_now, capital_usd * q_sp_prev
-        b_nk_now, b_nk_prev = capital_usd * q_nk_now, capital_usd * q_nk_prev
-        b_cash = max(0.0, capital_usd - b_sp_now - b_nk_now)
-        b_exp = 2.0 * (q_sp_now + q_nk_now)
-        b_act = (
-            _dollar_trade_note(b_sp_now, b_sp_prev, "SSO", tol=discrete_tol, zero_tol=zero_tol)
+        # 2. Best Aggressive — Pooled Queue + GLD Sweep (SMA-200)
+        t2 = _compute_pooled_gold_sweep_allocations(
+            capital_usd, q_sp_now, q_sp_prev, q_nk_now, q_nk_prev, gold_overlay["sma20_now"], gold_overlay["sma20_prev"]
+        )
+        t2_act = (
+            _dollar_trade_note(t2["us_now"], t2["us_prev"], "SSO", tol=discrete_tol, zero_tol=zero_tol)
             + " | "
-            + _dollar_trade_note(b_nk_now, b_nk_prev, "EZJ", tol=discrete_tol, zero_tol=zero_tol)
+            + _dollar_trade_note(t2["jp_now"], t2["jp_prev"], "EZJ", tol=discrete_tol, zero_tol=zero_tol)
+            + " | "
+            + _dollar_trade_note(t2["gld_now"], t2["gld_prev"], "GLD", tol=discrete_tol, zero_tol=zero_tol)
         )
 
-        # Option C: S&P Only, Vol-Adjusted 2x ETF (caps cash at 100% SSO = 2.00x; 2.5% rebalance deadband suppresses $1-$5 vol jitter)
-        c_frac_now = min(1.0, (msp["vt20_now_pct"] / 100.0) / 2.0)
-        c_frac_prev = min(1.0, (msp["vt20_prev_pct"] / 100.0) / 2.0)
-        c_sp_now, c_sp_prev = capital_usd * c_frac_now, capital_usd * c_frac_prev
-        c_cash = max(0.0, capital_usd - c_sp_now)
-        c_exp = 2.0 * c_frac_now
-        c_act = _dollar_trade_note(c_sp_now, c_sp_prev, "SSO", tol=vol_tol, zero_tol=zero_tol)
+        # 3. Best Defensive — InvVol Parity + GLD (VolMgr 15%)
+        t3 = _compute_invvol_gold_allocations(
+            capital_usd,
+            sp_now, sp_prev,
+            nk_now, nk_prev,
+            gold_overlay["vm15_now"], gold_overlay["vm15_prev"],
+            vol_sp_now, vol_sp_prev,
+            vol_nk_now, vol_nk_prev,
+            vol_g_now, vol_g_prev,
+        )
+        t3_act = (
+            _dollar_trade_note(t3["us_now"], t3["us_prev"], "SSO", tol=vol_tol, zero_tol=zero_tol)
+            + " | "
+            + _dollar_trade_note(t3["jp_now"], t3["jp_prev"], "EZJ", tol=vol_tol, zero_tol=zero_tol)
+            + " | "
+            + _dollar_trade_note(t3["gld_now"], t3["gld_prev"], "GLD", tol=vol_tol, zero_tol=zero_tol)
+        )
 
-        # Option D: S&P Only, Fixed 2x (SSO)
-        d_sp_now, d_sp_prev = capital_usd * sp_now, capital_usd * sp_prev
-        d_cash = max(0.0, capital_usd - d_sp_now)
-        d_exp = 2.0 * sp_now
-        d_act = _dollar_trade_note(d_sp_now, d_sp_prev, "SSO", tol=discrete_tol, zero_tol=zero_tol)
-
-        # Option E: S&P Only, Unlevered 1x (SPY/VOO)
-        e_sp_now, e_sp_prev = capital_usd * sp_now, capital_usd * sp_prev
-        e_cash = max(0.0, capital_usd - e_sp_now)
-        e_exp = 1.0 * sp_now
-        e_act = _dollar_trade_note(e_sp_now, e_sp_prev, "SPY", tol=discrete_tol, zero_tol=zero_tol)
-
-        menu_rows: list[tuple[str, str, str, str, str, str, str]] = []
-        if gold_overlay is not None:
-            ap_alloc = _compute_gold_cash_sweep_allocations(
-                capital_usd, sp_now, sp_prev, nk_now, nk_prev, gold_overlay["vm15_now"], gold_overlay["vm15_prev"]
-            )
-            ap_act = (
-                _dollar_trade_note(ap_alloc["us_now"], ap_alloc["us_prev"], "SSO", tol=discrete_tol, zero_tol=zero_tol)
-                + " | "
-                + _dollar_trade_note(ap_alloc["jp_now"], ap_alloc["jp_prev"], "EZJ", tol=discrete_tol, zero_tol=zero_tol)
-                + " | "
-                + _dollar_trade_note(ap_alloc["gld_now"], ap_alloc["gld_prev"], "GLD", tol=vol_tol, zero_tol=zero_tol)
-            )
-            menu_rows.append((
-                "Option A+ — 50/50 + GLD Cash-Sweep (VolMgr 15%) [#1 Winner]",
-                f"${ap_alloc['us_now']:,.0f} SSO",
-                f"${ap_alloc['jp_now']:,.0f} EZJ",
-                f"${ap_alloc['gld_now']:,.0f} GLD",
-                f"${ap_alloc['cash_now']:,.0f} SGOV",
-                f"{ap_alloc['eff_exp']:.2f}x",
-                ap_act,
-            ))
-
-            asma_alloc = _compute_gold_cash_sweep_allocations(
-                capital_usd, sp_now, sp_prev, nk_now, nk_prev, gold_overlay["sma20_now"], gold_overlay["sma20_prev"]
-            )
-            asma_act = (
-                _dollar_trade_note(asma_alloc["us_now"], asma_alloc["us_prev"], "SSO", tol=discrete_tol, zero_tol=zero_tol)
-                + " | "
-                + _dollar_trade_note(asma_alloc["jp_now"], asma_alloc["jp_prev"], "EZJ", tol=discrete_tol, zero_tol=zero_tol)
-                + " | "
-                + _dollar_trade_note(asma_alloc["gld_now"], asma_alloc["gld_prev"], "GLD", tol=discrete_tol, zero_tol=zero_tol)
-            )
-            menu_rows.append((
-                "Option A-SMA — 50/50 + GLD Cash-Sweep (SMA-200)",
-                f"${asma_alloc['us_now']:,.0f} SSO",
-                f"${asma_alloc['jp_now']:,.0f} EZJ",
-                f"${asma_alloc['gld_now']:,.0f} GLD",
-                f"${asma_alloc['cash_now']:,.0f} SGOV",
-                f"{asma_alloc['eff_exp']:.2f}x",
-                asma_act,
-            ))
-
-        menu_rows.extend([
-            ("Option A — Combined 50/50 (2x) [Recommended Smooth]", f"${a_sp_now:,.0f} SSO", f"${a_nk_now:,.0f} EZJ", "—", f"${a_cash:,.0f} SGOV", f"{a_exp:.2f}x", a_act),
-            ("Option B — Combined Pooled Queue (2x) [Max 5Y Growth]", f"${b_sp_now:,.0f} SSO", f"${b_nk_now:,.0f} EZJ", "—", f"${b_cash:,.0f} SGOV", f"{b_exp:.2f}x", b_act),
-            ("Option C — S&P 500 Only, Vol-Adjusted 2x [Auto Risk]", f"${c_sp_now:,.0f} SSO", "—", "—", f"${c_cash:,.0f} SGOV", f"{c_exp:.2f}x", c_act),
-            ("Option D — S&P 500 Only, Fixed 2x [Aggressive]", f"${d_sp_now:,.0f} SSO", "—", "—", f"${d_cash:,.0f} SGOV", f"{d_exp:.2f}x", d_act),
-            ("Option E — S&P 500 Only, Unlevered 1x [Conservative]", f"${e_sp_now:,.0f} SPY", "—", "—", f"${e_cash:,.0f} SGOV", f"{e_exp:.2f}x", e_act),
-        ])
+        menu_rows: list[tuple[str, str, str, str, str, str, str]] = [
+            (
+                "1. Best Overall — 50/50 + GLD Sweep (VolMgr 15%)",
+                f"${t1['us_now']:,.0f} SSO",
+                f"${t1['jp_now']:,.0f} EZJ",
+                f"${t1['gld_now']:,.0f} GLD",
+                f"${t1['cash_now']:,.0f} SGOV",
+                f"{t1['eff_exp']:.2f}x",
+                t1_act,
+            ),
+            (
+                "2. Best Aggressive — Pooled Queue + GLD Sweep (SMA-200)",
+                f"${t2['us_now']:,.0f} SSO",
+                f"${t2['jp_now']:,.0f} EZJ",
+                f"${t2['gld_now']:,.0f} GLD",
+                f"${t2['cash_now']:,.0f} SGOV",
+                f"{t2['eff_exp']:.2f}x",
+                t2_act,
+            ),
+            (
+                "3. Best Defensive — InvVol Parity + GLD (VolMgr 15%)",
+                f"${t3['us_now']:,.0f} SSO",
+                f"${t3['jp_now']:,.0f} EZJ",
+                f"${t3['gld_now']:,.0f} GLD",
+                f"${t3['cash_now']:,.0f} SGOV",
+                f"{t3['eff_exp']:.2f}x",
+                t3_act,
+            ),
+        ]
 
         print(f"  {'Portfolio Option':<58} | {'US ETF':>10} | {'Japan ETF':>10} | {'Gold ETF':>10} | {'T-Bills':>11} | {'Exposure':>8} | {'What to Trade Today (vs. Yesterday)'}")
         print("-" * 120)
@@ -874,7 +966,7 @@ def format_report_and_print(
             print(f"  {nm:<58} | {us_s:>10} | {jp_s:>10} | {gl_s:>10} | {tb_s:>11} | {ex_s:>8} | {act_s}")
 
         md_lines.extend([
-            "| Portfolio Option | US ETF (`SSO` / `SPY`) | Japan ETF (`EZJ`) | Gold ETF (`GLD`) | Cash (`SGOV` T-Bills) | Effective Exposure | What to Trade Today (vs. Yesterday) |",
+            "| Portfolio Option | US ETF (`SSO`) | Japan ETF (`EZJ`) | Gold ETF (`GLD`) | Cash (`SGOV` T-Bills) | Effective Exposure | What to Trade Today (vs. Yesterday) |",
             "| :--- | :---: | :---: | :---: | :---: | :---: | :--- |",
         ])
         for nm, us_s, jp_s, gl_s, tb_s, ex_s, act_s in menu_rows:
@@ -892,11 +984,8 @@ def format_report_and_print(
                 "exposure": ex_s,
                 "action": act_s,
             })
-        if (msp["vt20_now_pct"] / 100.0) > 2.0:
-            md_lines.append("> *Note on Option C*: Uncapped futures Vol-Target (`{0:.1f}%`) exceeds `200%`; ETF execution caps at `100%` `SSO` (`2.00x` exposure).".format(msp["vt20_now_pct"]))
         md_lines.append("")
-        check_count = 4 if gold_overlay is not None else 2
-        has_trade_today = any(("BUY" in opt["action"] or "SELL" in opt["action"]) for opt in portfolio_records[:check_count])
+        has_trade_today = any(("BUY" in opt["action"] or "SELL" in opt["action"]) for opt in portfolio_records)
     else:
         print(f"  {'Portfolio Option':<44} | {'Market ETF':>15} | {'Cash ETF':>15} | {'Exposure':>8} | {'What to Trade Today (vs. Yesterday)'}")
         print("-" * 100)

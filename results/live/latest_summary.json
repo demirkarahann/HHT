@@ -1,13 +1,15 @@
 {
-  "generated_at": "2026-12-17 11:41",
+  "generated_at": "2026-12-17 12:00",
   "capital_usd": 1000.0,
-  "index_only": false,
+  "index_only": true,
   "has_trade_today": true,
   "gold_overlay": {
     "latest_date": "2026-12-16",
     "close": 335.09,
     "day_ret_pct": -1.19,
     "causal_vol_pct": 29.9,
+    "cvol_now": 0.2992599429678569,
+    "cvol_prev": 0.29945164635714633,
     "vm15_now": 0.5012364786025214,
     "vm15_prev": 0.5009155963066566,
     "sma20_now": 0.0,
@@ -74,7 +76,7 @@
   ],
   "portfolio_options": [
     {
-      "name": "Option A+ — 50/50 + GLD Cash-Sweep (VolMgr 15%) [#1 Winner]",
+      "name": "1. Best Overall — 50/50 + GLD Sweep (VolMgr 15%)",
       "us_etf": "$500 SSO",
       "jp_etf": "$100 EZJ",
       "gold_etf": "$200 GLD",
@@ -83,58 +85,22 @@
       "action": "NO TRADE — Keep $500 in SSO | SELL -$50 EZJ ($150 -> $100) | BUY +$25 GLD ($175 -> $200)"
     },
     {
-      "name": "Option A-SMA — 50/50 + GLD Cash-Sweep (SMA-200)",
-      "us_etf": "$500 SSO",
-      "jp_etf": "$100 EZJ",
-      "gold_etf": "$0 GLD",
-      "cash_etf": "$400 SGOV",
-      "exposure": "1.20x",
-      "action": "NO TRADE — Keep $500 in SSO | SELL -$50 EZJ ($150 -> $100) | OUT — Keep $0 in GLD (100% Cash)"
-    },
-    {
-      "name": "Option A — Combined 50/50 (2x) [Recommended Smooth]",
-      "us_etf": "$500 SSO",
-      "jp_etf": "$100 EZJ",
-      "gold_etf": "—",
-      "cash_etf": "$400 SGOV",
-      "exposure": "1.20x",
-      "action": "NO TRADE — Keep $500 in SSO | SELL -$50 EZJ ($150 -> $100)"
-    },
-    {
-      "name": "Option B — Combined Pooled Queue (2x) [Max 5Y Growth]",
+      "name": "2. Best Aggressive — Pooled Queue + GLD Sweep (SMA-200)",
       "us_etf": "$900 SSO",
       "jp_etf": "$100 EZJ",
-      "gold_etf": "—",
+      "gold_etf": "$0 GLD",
       "cash_etf": "$0 SGOV",
       "exposure": "2.00x",
-      "action": "BUY +$50 SSO ($850 -> $900) | SELL -$50 EZJ ($150 -> $100)"
+      "action": "BUY +$50 SSO ($850 -> $900) | SELL -$50 EZJ ($150 -> $100) | OUT — Keep $0 in GLD (100% Cash)"
     },
     {
-      "name": "Option C — S&P 500 Only, Vol-Adjusted 2x [Auto Risk]",
-      "us_etf": "$703 SSO",
-      "jp_etf": "—",
-      "gold_etf": "—",
-      "cash_etf": "$297 SGOV",
-      "exposure": "1.41x",
-      "action": "NO TRADE — Keep $703 in SSO"
-    },
-    {
-      "name": "Option D — S&P 500 Only, Fixed 2x [Aggressive]",
-      "us_etf": "$1,000 SSO",
-      "jp_etf": "—",
-      "gold_etf": "—",
-      "cash_etf": "$0 SGOV",
-      "exposure": "2.00x",
-      "action": "NO TRADE — Keep $1,000 in SSO"
-    },
-    {
-      "name": "Option E — S&P 500 Only, Unlevered 1x [Conservative]",
-      "us_etf": "$1,000 SPY",
-      "jp_etf": "—",
-      "gold_etf": "—",
-      "cash_etf": "$0 SGOV",
-      "exposure": "1.00x",
-      "action": "NO TRADE — Keep $1,000 in SPY"
+      "name": "3. Best Defensive — InvVol Parity + GLD (VolMgr 15%)",
+      "us_etf": "$297 SSO",
+      "jp_etf": "$43 EZJ",
+      "gold_etf": "$244 GLD",
+      "cash_etf": "$416 SGOV",
+      "exposure": "0.92x",
+      "action": "NO TRADE — Keep $297 in SSO | NO TRADE — Keep $43 in EZJ | NO TRADE — Keep $244 in GLD"
     }
   ]
 }

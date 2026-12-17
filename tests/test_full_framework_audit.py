@@ -33,6 +33,8 @@ from src.trend_models import newey_west_alpha_test, pesaran_timmermann_test
 from scripts.live_daily_signals import (
     _compute_gold_cash_sweep_allocations,
     _compute_gold_overlay_metrics,
+    _compute_invvol_gold_allocations,
+    _compute_pooled_gold_sweep_allocations,
     _compute_pooled_queue_weights,
     _deterministic_window_seed,
     _dollar_trade_note,
@@ -328,8 +330,9 @@ def test_live_gold_cash_sweep_and_alerts() -> None:
     today = _compute_gold_overlay_metrics(gld_s)
     assert abs(yest["vm15_now"] - today["vm15_prev"]) == 0.0
     assert abs(yest["sma20_now"] - today["sma20_prev"]) == 0.0
+    assert abs(yest["cvol_now"] - today["cvol_prev"]) == 0.0
 
-    # Exact $1,000 conservation across edge cases (both ON, one ON, both OFF, partial sweep)
+    # Exact $1,000 conservation across 1. Best Overall (50/50 + GLD Sweep)
     for sp_w, nk_w, g_m in [(1.0, 1.0, 0.72), (1.0, 0.0, 1.0), (0.0, 0.6, 0.55), (0.0, 0.0, 0.0), (0.0, 0.0, 0.85)]:
         al = _compute_gold_cash_sweep_allocations(1000.0, sp_w, sp_w, nk_w, nk_w, g_m, g_m)
         assert abs(al["us_now"] - 500.0 * sp_w) < 1e-12
@@ -337,7 +340,33 @@ def test_live_gold_cash_sweep_and_alerts() -> None:
         assert min(al["us_now"], al["jp_now"], al["gld_now"], al["cash_now"]) >= 0.0
         assert abs((al["us_now"] + al["jp_now"] + al["gld_now"] + al["cash_now"]) - 1000.0) < 1e-12
 
-    # Alert formatting check
+    # Exact $1,000 conservation across 2. Best Aggressive (Pooled Queue + GLD Sweep SMA-200)
+    for q_sp, q_nk, g_m in [(1.0, 0.0, 1.0), (0.5, 0.5, 0.8), (0.4, 0.0, 0.75), (0.0, 0.0, 1.0), (0.0, 0.0, 0.0)]:
+        ap = _compute_pooled_gold_sweep_allocations(1000.0, q_sp, q_sp, q_nk, q_nk, g_m, g_m)
+        assert abs(ap["us_now"] - 1000.0 * q_sp) < 1e-12
+        assert abs(ap["jp_now"] - 1000.0 * q_nk) < 1e-12
+        assert min(ap["us_now"], ap["jp_now"], ap["gld_now"], ap["cash_now"]) >= 0.0
+        assert abs((ap["us_now"] + ap["jp_now"] + ap["gld_now"] + ap["cash_now"]) - 1000.0) < 1e-12
+
+    # Exact $1,000 conservation, clip-before-renorm damping & zero drift across 3. Best Defensive (InvVol Parity + GLD)
+    for sp_w, nk_w, g_m, v_sp, v_nk, v_g in [
+        (1.0, 1.0, 0.75, 0.16, 0.22, 0.18),
+        (1.0, 0.0, 0.80, 0.15, 0.20, 0.16),
+        (0.0, 0.0, 0.65, 0.18, 0.20, 0.19),
+        (1.0, 1.0, 1.00, 0.35, 0.35, 0.10),  # Verify clip(upper=0.50) before renorm matches run_diversifier_study.py
+    ]:
+        iv = _compute_invvol_gold_allocations(1000.0, sp_w, sp_w, nk_w, nk_w, g_m, g_m, v_sp, v_sp, v_nk, v_nk, v_g, v_g)
+        assert min(iv["us_now"], iv["jp_now"], iv["gld_now"], iv["cash_now"]) >= 0.0
+        assert iv["gld_now"] < 700.0 + 1e-9
+        assert abs((iv["us_now"] + iv["jp_now"] + iv["gld_now"] + iv["cash_now"]) - 1000.0) < 1e-12
+
+    iv_yest = _compute_invvol_gold_allocations(1000.0, 0.8, 0.7, 0.4, 0.4, yest["vm15_now"], yest["vm15_prev"], 0.16, 0.15, 0.21, 0.22, yest["cvol_now"], yest["cvol_prev"])
+    iv_today = _compute_invvol_gold_allocations(1000.0, 0.9, 0.8, 0.5, 0.4, today["vm15_now"], today["vm15_prev"], 0.17, 0.16, 0.20, 0.21, today["cvol_now"], today["cvol_prev"])
+    assert abs(iv_yest["us_now"] - iv_today["us_prev"]) == 0.0
+    assert abs(iv_yest["jp_now"] - iv_today["jp_prev"]) == 0.0
+    assert abs(iv_yest["gld_now"] - iv_today["gld_prev"]) == 0.0
+
+    # Alert formatting check across all 3 streamlined tiers
     sample_payload = {
         "generated_at": "2026-12-17 11:30",
         "capital_usd": 1000.0,
@@ -356,18 +385,32 @@ def test_live_gold_cash_sweep_and_alerts() -> None:
         ],
         "portfolio_options": [
             {
-                "name": "Option A+ — 50/50 + GLD Cash-Sweep (VolMgr 15%) [#1 Winner]",
+                "name": "1. Best Overall — 50/50 + GLD Sweep (VolMgr 15%)",
                 "us_etf": "$300 SSO", "jp_etf": "$0 EZJ", "gold_etf": "$504 GLD",
                 "cash_etf": "$196 SGOV", "exposure": "1.10x",
                 "action": "NO TRADE — Keep $300 in SSO | OUT — Keep $0 in EZJ (100% Cash) | BUY +$50 GLD ($454 -> $504)",
+            },
+            {
+                "name": "2. Best Aggressive — Pooled Queue + GLD Sweep (SMA-200)",
+                "us_etf": "$600 SSO", "jp_etf": "$0 EZJ", "gold_etf": "$400 GLD",
+                "cash_etf": "$0 SGOV", "exposure": "1.60x",
+                "action": "NO TRADE — Keep $600 in SSO | OUT — Keep $0 in EZJ (100% Cash) | NO TRADE — Keep $400 in GLD",
+            },
+            {
+                "name": "3. Best Defensive — InvVol Parity + GLD (VolMgr 15%)",
+                "us_etf": "$180 SSO", "jp_etf": "$0 EZJ", "gold_etf": "$360 GLD",
+                "cash_etf": "$460 SGOV", "exposure": "0.72x",
+                "action": "NO TRADE — Keep $180 in SSO | OUT — Keep $0 in EZJ (100% Cash) | NO TRADE — Keep $360 in GLD",
             },
         ],
     }
     tg_html = build_telegram_html(sample_payload)
     subj, txt_b, html_b = build_email_subject_and_bodies(sample_payload)
     assert len(tg_html) < 3800
-    assert "GLD" in tg_html and "GLD" in subj and "GLD" in txt_b and "GLD" in html_b
-    print("[PASS] Live GLD cash-sweep zero-drift, $1,000 conservation, and Telegram/Email alert formatting verified.")
+    for tag in ["Best Overall", "Best Aggressive", "Best Defensive", "GLD"]:
+        assert tag in tg_html and tag in txt_b and tag in html_b
+    assert "GLD" in subj
+    print("[PASS] Live 3-tier sizing zero-drift, $1,000 conservation, and Telegram/Email alert formatting verified.")
 
 
 if __name__ == "__main__":

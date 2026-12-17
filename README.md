@@ -36,7 +36,7 @@ HHT/
 │   ├── nikkei_data.py                            # Nikkei 225 + TSE + USDJPY data fetcher
 │   └── us_de_data.py                             # US S&P 500 + German DAX + ^IRX + USDEUR data fetcher
 ├── scripts/                                      # Reproducible research studies & live trading entry points
-│   ├── live_daily_signals.py                     # Daily live Yahoo Finance signal, ETF menu (Option A+..E) & JSON
+│   ├── live_daily_signals.py                     # Daily live Yahoo Finance signal, 3-tier ETF menu & JSON
 │   ├── send_daily_alert.py                       # Stdlib-only Telegram & Email notifier reading latest_summary.json
 │   ├── run_cross_market_comparison.py            # Generates unified 3-market comparison CSVs & synthesis figure
 │   ├── sp500/run_sp500_study.py                  # US S&P 500 + CME E-mini S&P 500 futures study
@@ -88,21 +88,21 @@ HHT/
 
 | Cash-Account Strategy (`sum(w_cap) <= 1.0`, Net `5 bps`) | Cap Deployed (`5Y` / `20Y`) | `5Y` CAGR | `5Y` Sharpe | `5Y` MaxDD | `20Y` CAGR (`2006–26`) | `20Y` Sharpe (`10 bps`) | `20Y` MaxDD |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `Option A` — `50/50` Core (`SSO` + `EZJ` + `SGOV`) | `33.0%` / `37.7%` | `23.11%` | `1.20` | `-16.66%` | `6.78%` | `0.34` | `-67.33%` |
-| `Option B` — Pooled `10-Slot` (`SSO` + `EZJ` + `SGOV`) | `48.7%` / `53.2%` | `25.35%` | `0.94` | `-26.87%` | `5.97%` | `0.29` | `-75.03%` |
-| **`Option A+` — `50/50` + `GLD` Cash-Sweep (`VolMgr 15% 1x`)** | **`90.3%` / `92.2%`** | **`32.79%`** | **`1.38`** | `-24.49%` | **`11.19%`** | **`0.51` (`0.47`)** | `-62.16%` |
-| **`Option A-SMA` — `50/50` + `GLD` Cash-Sweep (`SMA-200 1x`)** | **`86.5%` / `81.4%`** | **`34.12%`** | **`1.38`** | `-21.88%` | `11.06%` | `0.50` (`0.47`) | `-65.08%` |
-| `InvVol Parity + GLD (VolMgr 15% 1x)` *(Lowest DD / Max SR)* | `59.3%` / `61.7%` | `20.78%` | **`1.50`** | **`-12.27%`** | `7.90%` | **`0.55` (`0.51`)** | **`-40.60%`** |
+| `50/50` Baseline (`SSO` + `EZJ` + `SGOV`) | `33.0%` / `37.7%` | `23.11%` | `1.20` | `-16.66%` | `6.78%` | `0.34` | `-67.33%` |
+| `Pooled 10-Slot` Baseline (`SSO` + `EZJ` + `SGOV`) | `48.7%` / `53.2%` | `25.35%` | `0.94` | `-26.87%` | `5.97%` | `0.29` | `-75.03%` |
+| **`1. Best Overall — 50/50 + GLD Sweep (VolMgr 15% 1x)`** | **`90.3%` / `92.2%`** | **`32.79%`** | **`1.38`** | `-24.49%` | **`11.19%`** | **`0.51` (`0.47`)** | `-62.16%` |
+| **`2. Best Aggressive — Pooled Queue + GLD Sweep (SMA-200 1x)`** | **`91.2%` / `88.2%`** | **`36.85%`** | **`1.20`** | `-28.80%` | `9.75%` | `0.41` (`0.38`) | `-72.81%` |
+| **`3. Best Defensive — InvVol Parity + GLD (VolMgr 15% 1x)`** | `59.3%` / `61.7%` | `20.78%` | **`1.50`** | **`-12.27%`** | `7.90%` | **`0.55` (`0.51`)** | **`-40.60%`** |
 | `CashSweep[50/50] + DBMF (SMA-200 1x)` *(6Y CTA history only)* | `75.0%` / *—* | `30.76%` | `1.46` | `-14.03%` | *`25.73%` (2020–26)* | *`1.27`* | *`-17.10%`* |
 
 ---
 
 ## Live `$1,000` ETF Portfolio Menu & Nightly Alerts
 
-Running `scripts/live_daily_signals.py` generates a complete trading sheet ([latest_recommendations.md](file:///results/live/latest_recommendations.md) and [latest_summary.json](file:///results/live/latest_summary.json)) featuring **7 actionable rows**:
-- **`Option A+` (`#1 Winner`):** `50/50` `SSO` + `EZJ` (`H=10` HHT) + idle-cash sweep into `1x` `GLD` sized by `min(1.0, 15% / causal_vol)` + remainder in `SGOV` (`2.5%` rebalance deadband on `GLD`).
-- **`Option A-SMA`:** `50/50` `SSO` + `EZJ` + idle-cash sweep into `1x` `GLD` gated by `GLD SMA-200 [H=20]` + remainder in `SGOV`.
-- **`Option A` – `Option E`:** Pure equity `50/50` (`SSO`+`EZJ`), Pooled `10-Slot` (`SSO`+`EZJ`), `S&P` Vol-Adjusted `2x`, `S&P` Fixed `2x`, and `S&P` Unlevered `1x` (`SPY`).
+Running `scripts/live_daily_signals.py` generates a clean trading sheet ([latest_recommendations.md](file:///results/live/latest_recommendations.md) and [latest_summary.json](file:///results/live/latest_summary.json)) streamlined to **3 distinct tiers** (`sum(w_cap) <= 1.0`, zero margin, residual in `SGOV`):
+- **`1. Best Overall — 50/50 + GLD Sweep (VolMgr 15%)`:** `50/50` `SSO` + `EZJ` (`H=10` HHT) + idle-cash sweep into `1x` `GLD` sized by `min(1.0, 15% / causal_vol)` + residual `SGOV` (`32.79%` 5Y CAGR, `1.38` 5Y Sharpe | `11.19%` 20Y CAGR, `0.51` 20Y Sharpe).
+- **`2. Best Aggressive — Pooled Queue + GLD Sweep (SMA-200)`:** Pooled `10-Slot` queue concentrating up to `100%` into `SSO`/`EZJ` (`2x`) + idle-cash sweep into `1x` `GLD` gated by `SMA-200 [H=20]` + residual `SGOV` (`36.85%` 5Y CAGR — `#1` growth).
+- **`3. Best Defensive — InvVol Parity + GLD (VolMgr 15%)`:** Causal inverse-volatility parity across `2x SSO`, `2x EZJ`, and `1x GLD` (`50%` cap per sleeve, `2.5%` rebalance deadband) + residual `SGOV` (`1.50` 5Y Sharpe & `-12.27%` MaxDD; `0.55` 20Y Sharpe & `-40.60%` MaxDD).
 
 See [CLOUD_ALERTS_SETUP.md](file:///CLOUD_ALERTS_SETUP.md) for zero-cost automated Mon–Fri `23:30` TR Telegram & Email notifications via GitHub Actions.
 

@@ -1,15 +1,17 @@
 # Release Notes — `v.1.1` (`2026-12-17`)
 
 ## Highlights
-`v.1.1` upgrades the HHT Multi-Day framework from a 2-market equity system (`S&P 500 + Nikkei 225`) into a **capital-efficient 3-sleeve cash-sweep portfolio (`Option A+`)**, backed by a full 20-year (`2006–2026`) Gold & 14-ETF walk-forward diversification study, strict cross-calendar decision-origin alignment, and a cleaned-up codebase with BIST 100 retired.
+`v.1.1` upgrades the HHT Multi-Day framework from a 2-market equity system (`S&P 500 + Nikkei 225`) into a **streamlined 3-tier equity + Gold (`GLD`) portfolio engine** (`Best Overall`, `Best Aggressive`, `Best Defensive`), backed by a full 20-year (`2006–2026`) Gold & 14-ETF walk-forward diversification study, strict cross-calendar decision-origin alignment, and a cleaned-up codebase with BIST 100 retired.
 
 ---
 
 ## What's New
 
-### 1. Live Signals & Automated Cloud Alerts (`Option A+` & `Option A-SMA`)
-- Integrated **`Option A+ — 50/50 + GLD Cash-Sweep (VolMgr 15%) [#1 Winner]`** and **`Option A-SMA — 50/50 + GLD Cash-Sweep (SMA-200)`** into `scripts/live_daily_signals.py`.
-- `SSO` (US) and `EZJ` (Japan) retain `100%` priority on their `50/50` HHT allocations; leftover idle cash is swept into `1x GLD` sized via `min(1.0, 15% / causal_vol)` (or `SMA-200 [H=20]`), keeping any remainder in `SGOV` T-bills (`sum(w_cap) <= 1.0`, zero margin).
+### 1. Live Signals & Automated Cloud Alerts (Streamlined 3-Tier Menu)
+- Streamlined the `$1,000` ETF Portfolio Menu in `scripts/live_daily_signals.py` down to the 3 validated winners (`sum(w_cap) <= 1.0`, zero margin, residual in `SGOV`):
+  1. **`1. Best Overall — 50/50 + GLD Sweep (VolMgr 15%)`**: `50/50` `SSO` + `EZJ` (`H=10` HHT) + idle-cash sweep into `1x GLD` sized via `min(1.0, 15% / causal_vol)` + residual `SGOV`.
+  2. **`2. Best Aggressive — Pooled Queue + GLD Sweep (SMA-200)`**: Pooled `10-Slot` queue concentrating up to `100%` into `SSO`/`EZJ` (`2x`) + idle-cash sweep into `1x GLD` gated by `SMA-200 [H=20]` + residual `SGOV`.
+  3. **`3. Best Defensive — InvVol Parity + GLD (VolMgr 15%)`**: Causal inverse-volatility parity across `2x SSO`, `2x EZJ`, and `1x GLD` (`50%` cap per sleeve, `2.5%` rebalance deadband) + residual `SGOV`.
 - Updated `scripts/send_daily_alert.py` so Telegram HTML, email subject lines, plain-text fallback, and styled HTML email tables display the `Gold Sweep (GLD)` overlay status and `Gold ETF` allocation column cleanly.
 
 ### 2. Gold (`5Y` & `20Y`) and 14-ETF Diversification Studies

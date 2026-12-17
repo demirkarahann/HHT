@@ -1,6 +1,6 @@
 # Automated Nightly HHT Phone & Email Alerts (PC Off, `$0/month`)
 
-Your repository includes everything needed for **GitHub Actions** to wake up every weekday at **`23:30` Turkey Time (`20:30 UTC`)**, fetch live Yahoo Finance closes for **S&P 500 (`SSO`)**, **Nikkei 225 (`EZJ`)**, and the **Gold (`GLD`) Cash-Sweep Overlay** (`Option A+` / `Option A-SMA`), compute the HHT signals in **~15 seconds (`--index-only`)**, and send your `$1,000` trading sheet straight to **Telegram** and/or **Email**.
+Your repository includes everything needed for **GitHub Actions** to wake up every weekday at **`23:30` Turkey Time (`20:30 UTC`)**, fetch live Yahoo Finance closes for **S&P 500 (`SSO`)**, **Nikkei 225 (`EZJ`)**, and the **Gold (`GLD`) Overlay** across the streamlined **3-tier menu** (`1. Best Overall`, `2. Best Aggressive`, `3. Best Defensive`), compute the HHT signals in **~15 seconds (`--index-only`)**, and send your `$1,000` trading sheet straight to **Telegram** and/or **Email**.
 
 ---
 
@@ -50,7 +50,7 @@ You can set up **Telegram**, **Email**, or **both**.
 
 1. Go to the **Actions** tab in your GitHub repo.
 2. Click **Daily HHT Trading Alerts** on the left → **Run workflow** → **Run workflow** button.
-3. Wait ~45 seconds — you will receive today's formatted **Daily HHT Trading Sheet** (including **`Option A+`** Gold `VolMgr 15%` Cash-Sweep, **`Option A-SMA`**, and **`Option A`–`E`**) directly on Telegram and/or Email!
+3. Wait ~45 seconds — you will receive today's formatted **Daily HHT Trading Sheet** (`1. Best Overall`, `2. Best Aggressive`, `3. Best Defensive`) directly on Telegram and/or Email!
 
 From then on, GitHub runs automatically every **Monday–Friday at `23:30` Turkey Time (`20:30 UTC`)** with your PC turned completely off. *(Note: GitHub scheduled crons occasionally experience 5–15 minute queuing delays at top-of-hour/half-hour marks.)*
 
