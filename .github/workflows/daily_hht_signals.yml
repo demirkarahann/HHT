@@ -1,0 +1,86 @@
+name: Daily HHT Trading Alerts
+
+on:
+  schedule:
+    # 20:30 UTC == 23:30 Turkey Time (UTC+3), Monday-Friday
+    - cron: "30 20 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      capital:
+        description: "Base portfolio capital in USD"
+        required: true
+        default: "1000"
+        type: string
+      markets:
+        description: "Space-separated markets (e.g. 'sp500 nikkei225' or 'all')"
+        required: true
+        default: "sp500 nikkei225"
+        type: string
+      index_only:
+        description: "Index ETFs only (fast 10s run; uncheck to also compute Top-20 stocks)"
+        required: true
+        default: true
+        type: boolean
+      dry_run:
+        description: "Preview alerts in workflow log without sending Telegram/Email"
+        required: true
+        default: false
+        type: boolean
+
+jobs:
+  run-signals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements-live.txt
+
+      - name: Install lightweight live signal dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-live.txt
+
+      - name: Compute live HHT trading signals
+        env:
+          INPUT_CAPITAL: ${{ inputs.capital || '1000' }}
+          INPUT_MARKETS: ${{ inputs.markets || 'sp500 nikkei225' }}
+          INPUT_INDEX_ONLY: ${{ github.event_name == 'schedule' && 'true' || inputs.index_only }}
+        run: |
+          EXTRA_ARGS=""
+          if [ "$INPUT_INDEX_ONLY" = "true" ]; then
+            EXTRA_ARGS="--index-only"
+          fi
+          python -u scripts/live_daily_signals.py --markets $INPUT_MARKETS --capital "$INPUT_CAPITAL" $EXTRA_ARGS
+
+      - name: Dispatch Telegram / Email alerts
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          EMAIL_USER: ${{ secrets.EMAIL_USER }}
+          EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            python -u scripts/send_daily_alert.py --dry-run
+          else
+            python -u scripts/send_daily_alert.py --require-channel
+          fi
+
+      - name: Upload live trading sheet artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hht-daily-recommendations
+          path: results/live/
+          retention-days: 14

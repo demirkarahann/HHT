@@ -1,0 +1,23 @@
+effective_date,policy_rate_pct,note
+2016-03-16,-0.40,ECB deposit facility rate
+2019-09-18,-0.50,10 bps cut
+2022-07-27,0.00,Exit from negative rates (+50 bps)
+2022-09-14,0.75,75 bps hike
+2022-11-02,1.50,75 bps hike
+2022-12-21,2.00,50 bps hike
+2023-02-08,2.50,50 bps hike
+2023-03-22,3.00,50 bps hike
+2023-05-10,3.25,25 bps hike
+2023-06-21,3.50,25 bps hike
+2023-08-02,3.75,25 bps hike
+2023-09-20,4.00,Cycle peak (+25 bps)
+2024-06-12,3.75,25 bps cut
+2024-09-18,3.50,25 bps cut
+2024-10-23,3.25,25 bps cut
+2024-12-18,3.00,25 bps cut
+2025-02-05,2.75,25 bps cut
+2025-03-12,2.50,25 bps cut
+2025-04-23,2.25,25 bps cut
+2025-06-11,2.00,25 bps cut
+2026-06-17,2.25,25 bps hike
+2026-09-16,2.50,25 bps hike
